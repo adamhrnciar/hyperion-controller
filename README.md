@@ -38,13 +38,13 @@ flowchart LR
     LDO --> MCU
     VBAT --> DRVA["DRV8231A<br/>motor A"]
     VBAT --> DRVB["DRV8231A<br/>motor B"]
-    RX["RC receiver<br/>SBUS / CRSF / PWM"] -- "UART or PIO" --> MCU["RP2354A<br/>(RP2350, 2 MB flash)"]
-    MCU -- "PWM IN1/IN2" --> DRVA
-    MCU -- "PWM IN1/IN2" --> DRVB
-    DRVA -- "IPROPI current" --> MCU
-    DRVB -- "IPROPI current" --> MCU
-    VBAT -- "divider" --> MCU
-    MCU <-- "SPI" --> IMU["LSM6DSV32X IMU"]
+    RX["RC receiver<br/>SBUS / CRSF / PWM"] -->|UART or PIO| MCU["RP2354A<br/>(RP2350, 2 MB flash)"]
+    MCU -->|PWM IN1/IN2| DRVA
+    MCU -->|PWM IN1/IN2| DRVB
+    DRVA -->|IPROPI current| MCU
+    DRVB -->|IPROPI current| MCU
+    VBAT -->|divider| MCU
+    MCU <-->|SPI| IMU["LSM6DSV32X IMU"]
     MCU --> PWM["4 PWM pads<br/>weapon ESC, servo"]
     USB["USB / SWD pads"] --- MCU
     DRVA --> MA["Left motor"]
