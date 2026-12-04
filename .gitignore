@@ -11,3 +11,4 @@ _autosave-*
 *.ses
 *.dsn
 *.freerouting.log
+__pycache__/

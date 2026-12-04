@@ -2,11 +2,12 @@
 
 # Hyperion: antweight combat robot controller
 
-Open-source all-in-one controller for 150 g antweight combat robots. It combines an RC receiver
-input, two brushed drive motor drivers, power handling and an IMU on a 34 × 28 mm 2-layer board.
+Open-source all-in-one controller for 150 g antweight combat robots. One 34 × 28 mm 2-layer
+board takes the RC receiver signal, drives two brushed motors, powers the receiver and reads an
+IMU, battery voltage and motor current. Hardware in KiCad 10, firmware in C on the Raspberry Pi
+Pico SDK.
 
-Designed by Team Hyperion (Faculty of Electrical Engineering and Communication, Brno University of
-Technology) for the Czech Combat Robot League (Česká liga bojových robotů, FLS Battlebots).
+Designed by Adam Hrnčiar (FEKT, Brno University of Technology) for the Czech Combat Robot League.
 
 | Top | Bottom |
 |---|---|
@@ -14,110 +15,160 @@ Technology) for the Czech Combat Robot League (Česká liga bojových robotů, F
 
 ## Status
 
-**Revision v1.2: unbuilt prototype; ordering is on hold.** The recovered 2026-11-13 Konnect review
-reported no DRC, connectivity or schematic-parity violations and one understood ERC warning on
-the IMU's unused SDx pin. Assembly process, sourcing and the remaining checks in the
-[pre-order review](docs/v1.2-preorder-review-2026-11-13.md) still need resolution. Prototype build
-and physical bring-up have not happened.
+**Revision v1.2 is being manufactured. No board has been powered yet, so nothing here is
+verified on hardware.**
 
-## Features
+| Part | State |
+|---|---|
+| PCB design | v1.2 done: DRC and schematic parity clean, [pre-order review](docs/v1.2-preorder-review-2026-11-13.md) |
+| Boards | Sponsored by PCBWay and CircuitNinja. Bare v1.2 PCBs have arrived; 4 assembled boards are on order from PCBWay |
+| Bring-up | Planned for January 2027, following [firmware/BRINGUP.md](firmware/BRINGUP.md) |
+| Firmware | Builds for all 8 modes. 88 host unit checks and the board simulator pass. Not yet run on a board |
+| Test jig | 3D-printed pogo-pin jig designed in FreeCAD ([hardware/jig](hardware/jig)); pin-hole sizes tuned with test prints |
 
-- **MCU:** RP2354A (RP2350 with 2 MB internal flash), 12 MHz crystal
-- **Drive:** 2× TI DRV8231A brushed H-bridge, 4.5–33 V, current limit about 1.5 A per channel
-  (IPROPI current regulation). Current feedback goes to the ADC for telemetry.
-- **Input power:** 2–4S LiPo
-  - reverse-polarity protection (AON7403 P-FET)
-  - SMF18A TVS
-  - battery voltage sensing
-- **Rails:**
-  - 5 V buck (LMR51610) for the receiver and servo/ESC signal header
-  - 3.3 V LDO (ME6211)
-- **Receiver input:** universal UART/RC pads for ELRS/CRSF, SBUS, iBUS and PPM, with a 5 V supply
-  for the receiver
-- **Outputs:** 4 PWM pads (weapon ESC, servo, spare), each with a 5 V/GND pad
-- **IMU:** LSM6DSV32X (±32 g) for auto-invert and heading hold
-- **Programming:** USB pads (UF2 bootloader, BOOT pad) and SWD pads
-- **Status LEDs:** red and green
-- **Board:** 34 × 28 mm, 2 layers, 1.6 mm FR-4. Battery and motor pads sit on the board edge.
+## Block diagram
 
-## Motor target
+```mermaid
+flowchart LR
+    BAT["2-4S LiPo"] --> PROT["Reverse polarity P-FET<br/>+ SMF18A TVS"]
+    PROT --> VBAT(("VBAT"))
+    VBAT --> BUCK["5 V buck<br/>LMR51610"]
+    BUCK --> LDO["3.3 V LDO<br/>ME6211"]
+    BUCK --> RX5["Receiver 5 V<br/>+ PWM header 5 V"]
+    LDO --> MCU
+    VBAT --> DRVA["DRV8231A<br/>motor A"]
+    VBAT --> DRVB["DRV8231A<br/>motor B"]
+    RX["RC receiver<br/>SBUS / CRSF / PWM"] -- "UART or PIO" --> MCU["RP2354A<br/>(RP2350, 2 MB flash)"]
+    MCU -- "PWM IN1/IN2" --> DRVA
+    MCU -- "PWM IN1/IN2" --> DRVB
+    DRVA -- "IPROPI current" --> MCU
+    DRVB -- "IPROPI current" --> MCU
+    VBAT -- "divider" --> MCU
+    MCU <-- "SPI" --> IMU["LSM6DSV32X IMU"]
+    MCU --> PWM["4 PWM pads<br/>weapon ESC, servo"]
+    USB["USB / SWD pads"] --- MCU
+    DRVA --> MA["Left motor"]
+    DRVB --> MB["Right motor"]
+```
 
-- **Drive target:** 1–2 N10/N20 gearmotors per side on a 2–4S supply, with about 1.5 A regulated
-  per channel (1.47 A nominal, set by R_IPROPI = 1.5 kΩ with VREF on 3.3 V). Motors sharing a
-  channel share that limit. Choose motors rated for the applied voltage; this is not a claim
-  that every N10/N20 is suitable for direct 4S operation.
+## Specification
+
+| | |
+|---|---|
+| MCU | RP2354A (RP2350 with 2 MB in-package flash), 12 MHz crystal |
+| Motor drivers | 2× TI DRV8231A brushed H-bridge, 4.5 to 33 V. Current regulated to about 1.5 A per channel (IPROPI, R = 1.5 kΩ, VREF = 3.3 V); current feedback to the ADC |
+| Input | 2 to 4S LiPo. AON7403 P-FET reverse-polarity protection, SMF18A TVS, battery voltage sensing |
+| Rails | 5 V buck (LMR51610) for the receiver and PWM header; 3.3 V LDO (ME6211) |
+| Receiver input | UART/RC pads for ELRS/CRSF, SBUS, iBUS and PPM, with 5 V supply. Firmware supports SBUS (PIO), CRSF (UART) and 2-channel PWM |
+| Outputs | 4 PWM pads (weapon ESC, servo, spare), each with 5 V and GND |
+| IMU | LSM6DSV32X (±32 g, gyro) on SPI, for auto-invert and heading hold (planned) |
+| Programming | USB pads (UF2 bootloader, BOOT pad) and SWD pads |
+| Board | 34 × 28 mm, 2 layers, 1.6 mm FR-4, 0.2 mm track/space, 0.3 mm drill. Battery and motor pads on the edge |
+
+### Motor target
+
+- **Drive:** 1 to 2 N10/N20 gearmotors per side on 2 to 4S, about 1.5 A regulated per channel
+  (1.47 A nominal). Motors sharing a channel share that limit. Choose motors rated for the
+  applied voltage.
 - **Thermal limit:** 1.47 A is a current-regulation setting, not a measured continuous rating.
-  Sustained pushing and stall tests on 2S, 3S and 4S remain open. Do not increase the limit to
-  compensate for a motor that stalls above it.
+  Stall and pushing tests on 2S, 3S and 4S are part of bring-up.
 - **Compared with the Malenki Nano HV** (1 A continuous / 3 A peak on 3 channels, AFHDS 2A
-  receiver only, no BEC): Hyperion targets the same small-motor class and adds a 5 V BEC, an IMU,
-  current/battery sensing and external receiver inputs. Its continuous rating still needs
-  measurement, and its nominal regulated limit is 1.47 A rather than a specified 3 A burst.
-  Firmware currently supports SBUS, CRSF and two-channel PWM; transmitter telemetry, iBUS and
-  PPM are planned.
-- **Not for beetleweight drive.** Beetleweight drive motors need 5–12 A per channel. Hyperion can
-  still be the brain of such a robot, driving external ESCs from its PWM pads.
+  receiver only, no BEC): Hyperion targets the same motor class and adds a 5 V BEC, an IMU,
+  current and battery sensing and external receiver inputs.
+- **Not for beetleweight drive** (5 to 12 A per channel). Hyperion can still be the brain of such
+  a robot and drive external ESCs from its PWM pads.
 
 ## Repository layout
 
 ```
-hardware/   KiCad 10 project (schematic, PCB, project symbol and footprint libraries)
-fab/        Manufacturing files for v1.2: Gerbers + drill (zip), BOM, pick-and-place, DRC report
-docs/       Schematic PDF
-firmware/   Firmware (Raspberry Pi Pico SDK, C) and the bring-up plan
-images/     Renders and logo
+hardware/       KiCad 10 project (schematic, PCB, project symbol and footprint libraries)
+hardware/jig/   FreeCAD script for the pogo-pin test and flash jig, STEP/STL outputs
+fab/            v1.2 manufacturing files: Gerbers + drill (zip), BOM, pick-and-place, DRC report
+docs/           Schematic PDF, pre-order review, v1.3 driver research
+firmware/       Firmware (C, Pico SDK), host unit tests, board simulator, bring-up plan
+images/         Renders and logo
 ```
 
-## Building
+## Building the firmware
 
-- **PCB:** upload `fab/hyperion-v1.2-gerbers.zip`. 2 layers, 1.6 mm. Smallest features: 0.2 mm
-  track/space and 0.3 mm drill. The RP2354A's 0.4 mm-pitch QFN needs a stencil.
-- **Assembly:** `fab/hyperion-v1.2-bom.csv` lists LCSC and manufacturer part numbers.
-  `fab/hyperion-v1.2-pos.csv` has the pick-and-place data. C3, the 100 µF bulk capacitor, is not
-  placed; it is hand-wired to its pads. The TPx test pads are bare pads with no part.
-- **PCBWay:** `fab/pcbway/` holds the candidate package: Gerbers, a BOM and centroid file with only
-  the assembled parts, and `ASSEMBLY_NOTES.md` (board specs, DNP list, polarity notes, sourcing).
-  Resolve the [pre-order review](docs/v1.2-preorder-review-2026-11-13.md) before releasing it.
-- **Opening the design:** requires KiCad 10. The custom symbols and footprints are in
-  `hardware/hyperion.kicad_sym` and `hardware/hyperion.pretty`.
-- **Source of truth:** develop in [hyperion-controller](https://github.com/adamhrnciar/hyperion-controller).
-  The `hyperion-controller/` subtree in `antweight-analysis` is a mirror. Its older
-  `antweight/pcb/hyperion/` directory is historical; do not generate new manufacturing files from it.
+Needs `arm-none-eabi-gcc` with newlib, CMake 3.13+, Ninja and Pico SDK 2.1 or later (2.3.1
+tested). Full details, build options and the 8 test modes are in
+[firmware/README.md](firmware/README.md).
 
-## Firmware
+```sh
+git clone --depth 1 https://github.com/raspberrypi/pico-sdk ~/pico-sdk
+git -C ~/pico-sdk submodule update --init --depth 1 lib/tinyusb
+export PICO_SDK_PATH=~/pico-sdk
 
-`firmware/` holds the first firmware, written in C with the Raspberry Pi Pico SDK. It builds, but
-has not run on a board yet. [firmware/README.md](firmware/README.md) covers building, settings,
-stick and motor conventions, and the safety behaviour. [firmware/BRINGUP.md](firmware/BRINGUP.md)
-is the test plan for the first boards.
+cmake -S firmware -B firmware/build -G Ninja      # add -DHYPERION_RC_PROTOCOL=CRSF or PWM
+cmake --build firmware/build                      # firmware/build/hyperion_<mode>.uf2
+```
+
+Flash a `.uf2` over USB with the BOOT pad shorted at power-up (UF2 bootloader), or the `.elf` over SWD.
+
+## Testing without hardware
+
+```sh
+make -C firmware/test     # host unit tests: SBUS/CRSF parsers, arming/failsafe, mixer (88 checks)
+make -C firmware/sim      # unchanged firmware on a model of the board (needs pioasm from the build)
+build/failsafe_sbus -v dropout   # run one scenario with the firmware console (inside firmware/sim)
+```
+
+The simulator models the RP2354A peripherals the firmware uses (GPIO, PWM, PIO, UART, ADC,
+watchdog) plus the IMU and DRV8231A, and feeds simulated SBUS, CRSF and PWM receivers. Its
+scenarios follow BRINGUP.md: arming, motor directions, failsafe timing, a pulled wire, watchdog,
+timer wrap and every test mode. The SBUS PIO program is executed as assembled, at 0, ±1.5 and
+±3 % baud error. It cannot prove anything about the real board: analog behaviour (ringing,
+brown-out, current chopping), USB, interrupt latency and execution time are not modelled. See
+[firmware/sim/README.md](firmware/sim/README.md).
+
+## Firmware features
 
 Done:
 - SBUS, CRSF and PWM receiver input with failsafe. On signal loss the drive motors brake and the
   weapon ESC gets no pulses.
 - Arming interlock: the robot only arms with the drive stick centred and the weapon stick down.
   A dropout shorter than 1 s during a match resumes driving at once.
-- tank mixing, DRV8231A drive, weapon ESC output on PWM1
+- Tank mixing, DRV8231A drive, weapon ESC output on PWM1
 - IMU, battery voltage and motor current readout
-- bring-up test modes, including a stall test for the drivers' thermal shutdown
+- Bring-up test modes, including a stall test for the drivers' thermal shutdown
 
 Planned:
 - iBUS and PPM input
 - IMU auto-invert and heading hold
-- current and battery telemetry to the transmitter
+- Current and battery telemetry to the transmitter
+
+## Building a board
+
+- **PCB:** upload `fab/hyperion-v1.2-gerbers.zip` (2 layers, 1.6 mm). The RP2354A's 0.4 mm-pitch
+  QFN needs a stencil.
+- **Assembly:** `fab/hyperion-v1.2-bom.csv` lists LCSC and manufacturer part numbers,
+  `fab/hyperion-v1.2-pos.csv` the pick-and-place data. C3 (100 µF bulk) is hand-wired; fit it for
+  4S. The TPx test pads have no part.
+- **PCBWay:** `fab/pcbway/` holds the package that was ordered: Gerbers, assembled-parts BOM,
+  centroid file and `ASSEMBLY_NOTES.md`.
+- **Opening the design:** KiCad 10. Custom symbols and footprints are in
+  `hardware/hyperion.kicad_sym` and `hardware/hyperion.pretty`.
+- **Test jig:** `freecadcmd hardware/jig/hyperion_jig.py` rebuilds the jig; printing and assembly
+  notes are in [hardware/jig/README.md](hardware/jig/README.md).
 
 ## Buying a board
 
-Assembled and tested boards will be sold once v1.2 has passed testing. Buying one supports
-further development. You are also free to build your own from the files here.
+Assembled and tested boards will be sold once v1.2 has passed testing. You are also free to build
+your own from the files here.
+
+## Thanks
+
+[PCBWay](https://www.pcbway.com) and [CircuitNinja](https://circuitninja.cz) sponsored the
+v1.2 boards.
 
 ## License
 
 The hardware is licensed under [CERN-OHL-S-2.0](LICENSE). You may make, modify and sell the board,
 as long as you publish the source of any modified version under the same licence.
 
-The firmware in `firmware/` is licensed under [GPL-3.0-or-later](firmware/LICENSE). You may use,
-modify and sell it, as long as you publish the source of any modified version you distribute under
-the same licence. `firmware/pico_sdk_import.cmake` is BSD-3-Clause (Raspberry Pi Ltd).
+The firmware in `firmware/` is licensed under [GPL-3.0-or-later](firmware/LICENSE).
+`firmware/pico_sdk_import.cmake` is BSD-3-Clause (Raspberry Pi Ltd).
 
 The licence does not cover the name "Hyperion" or the Hyperion logo. Modified or third-party boards
 must not be sold under that name or with that logo.
