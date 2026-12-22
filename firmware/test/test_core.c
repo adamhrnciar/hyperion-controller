@@ -7,6 +7,7 @@
 
 #include "arming.h"
 #include "crsf.h"
+#include "ibus.h"
 #include "mixer.h"
 #include "rc.h"
 #include "sbus.h"
@@ -212,6 +213,153 @@ static void test_crsf(void) {
     CHECK(feed_crsf(&p, frame, n, &t, &f) == CRSF_GOT_RC);
 }
 
+static void ibus_set_checksum(uint8_t *f) {
+    uint16_t sum = 0xFFFF;
+    for (int i = 0; i < 30; i++) {
+        sum = (uint16_t)(sum - f[i]);
+    }
+    f[30] = (uint8_t)(sum & 0xFF);
+    f[31] = (uint8_t)(sum >> 8);
+}
+
+static void make_ibus(uint8_t *f, const uint16_t *us) {
+    f[0] = 0x20;
+    f[1] = 0x40;
+    for (int i = 0; i < 14; i++) {
+        f[2 + 2 * i] = (uint8_t)(us[i] & 0xFF);
+        f[3 + 2 * i] = (uint8_t)(us[i] >> 8);
+    }
+    ibus_set_checksum(f);
+}
+
+static bool feed_ibus(ibus_parser_t *p, const uint8_t *f, int n, uint32_t *t, rc_frame_t *out) {
+    bool got = false;
+    for (int i = 0; i < n; i++) {
+        got |= ibus_parser_feed(p, f[i], *t, out);
+        *t += 87;
+    }
+    *t += 4200;   // inter-frame gap
+    return got;
+}
+
+static void test_ibus(void) {
+    ibus_parser_t p;
+    rc_frame_t f;
+    uint8_t frame[IBUS_FRAME_LEN];
+    uint16_t us[14];
+    uint32_t t = 1000;
+    for (int i = 0; i < 14; i++) {
+        us[i] = 1500;
+    }
+
+    // All channels at 1500 us, checksum worked out by hand:
+    // 0xFFFF - (0x20 + 0x40 + 14 * (0xDC + 0x05)) = 0xF351.
+    static const uint8_t centred[IBUS_FRAME_LEN] = {
+        0x20, 0x40, 0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05,
+        0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05,
+        0xDC, 0x05, 0xDC, 0x05, 0xDC, 0x05, 0x51, 0xF3};
+    ibus_parser_init(&p, 0x0007);
+    CHECK(feed_ibus(&p, centred, IBUS_FRAME_LEN, &t, &f));
+    CHECK(f.us[0] == 1500 && f.us[13] == 1500 && f.count == 14);
+    CHECK(!f.failsafe && !f.frame_lost);
+
+    us[0] = 1000;
+    us[1] = 2000;
+    us[13] = 1234;
+    make_ibus(frame, us);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f));
+    CHECK(f.us[0] == 1000 && f.us[1] == 2000 && f.us[2] == 1500 && f.us[13] == 1234);
+    CHECK(f.us[14] == 1500 && f.us[15] == 1500);    // not sent: centred filler
+    CHECK(p.frames == 2 && p.errors == 0);
+
+    // Any single flipped byte is rejected and leaves *out alone; the next frame decodes.
+    bool accepted = false;
+    for (int i = 0; i < IBUS_FRAME_LEN; i++) {
+        frame[i] ^= 0x08;
+        accepted |= feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f);
+        frame[i] ^= 0x08;
+    }
+    CHECK(!accepted);
+    CHECK(p.errors == IBUS_FRAME_LEN);
+    CHECK(f.us[0] == 1000);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f));
+
+    // Truncated frame: nothing decoded, one error, next frame decodes.
+    ibus_parser_init(&p, 0x0007);
+    CHECK(!feed_ibus(&p, frame, 20, &t, &f));
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f));
+    CHECK(p.errors == 1);
+
+    // Join mid-frame: ignored until a gap, even though the header bytes appear in the data.
+    us[5] = 0x0420;
+    us[6] = 0x0440;
+    make_ibus(frame, us);
+    ibus_parser_init(&p, 0x0007);
+    p.started = true;
+    p.last_byte_us = t - 100;
+    CHECK(!feed_ibus(&p, &frame[12], IBUS_FRAME_LEN - 12, &t, &f));
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f));
+    CHECK(p.errors == 0);
+    us[5] = us[6] = 1500;
+
+    // Bytes read from the UART FIFO in blocks of 4 share a timestamp.
+    make_ibus(frame, us);
+    bool got = false;
+    for (int i = 0; i < IBUS_FRAME_LEN; i++) {
+        got |= ibus_parser_feed(&p, frame[i], t + (uint32_t)(i / 4) * 347, &f);
+    }
+    t += 7000;
+    CHECK(got);
+
+    // The microsecond timer wraps inside a frame.
+    t = 0xFFFFFF00u;
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f));
+
+    // A used channel outside the servo range is failsafe: 0 would mean full reverse.
+    us[1] = 0;
+    make_ibus(frame, us);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && f.failsafe);
+    us[1] = 799;
+    make_ibus(frame, us);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && f.failsafe);
+    us[1] = 2201;
+    make_ibus(frame, us);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && f.failsafe);
+    us[1] = 900;    // -120 % end point
+    make_ibus(frame, us);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && !f.failsafe);
+    us[1] = 1500;
+
+    // An unused channel may hold anything; a used channel that iBUS does not carry may not.
+    us[7] = 0;
+    make_ibus(frame, us);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && !f.failsafe);
+    us[7] = 1500;
+    make_ibus(frame, us);
+    ibus_parser_init(&p, 1u << 14);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && f.failsafe);
+
+    // Upper bits: channels 15..18 (here channel 15 = 1500 = 0x5DC) do not disturb the others.
+    ibus_parser_init(&p, 0x0007);
+    make_ibus(frame, us);
+    frame[3] |= 0xC0;
+    frame[5] |= 0xD0;
+    frame[7] |= 0x50;
+    ibus_set_checksum(frame);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && !f.failsafe);
+    CHECK(f.us[0] == 1000 && f.us[1] == 1500 && f.us[2] == 1500);
+    // Upper bits that are no channel value: failsafe, in either slot ArduPilot looks at.
+    for (int slot = 3; slot <= 9; slot += 6) {
+        make_ibus(frame, us);
+        frame[slot] |= 0xF0;
+        ibus_set_checksum(frame);
+        CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && f.failsafe);
+    }
+    // The flag clears with the next normal frame.
+    make_ibus(frame, us);
+    CHECK(feed_ibus(&p, frame, IBUS_FRAME_LEN, &t, &f) && !f.failsafe);
+}
+
 static void test_mixer(void) {
     CHECK(mixer_us_to_cmd(1500, 25) == 0);
     CHECK(mixer_us_to_cmd(1525, 25) == 0);
@@ -370,6 +518,7 @@ int main(void) {
     test_unpack_and_scale();
     test_sbus();
     test_crsf();
+    test_ibus();
     test_mixer();
     test_arming();
     test_arming_resume();
