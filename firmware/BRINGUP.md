@@ -42,8 +42,9 @@ Taken from the v1.2 schematic, the BOM and the datasheets. The pin map is in
 - A USB isolator for the motor and thermal tests, or a laptop running on battery. Stalled motors
   share ground with the PC through the USB cable.
 - Motors: N20 and N10 gearmotors of the types the robots use, and a clamp to lock the output shaft.
-- Receivers: one SBUS receiver (FrSky, RadioMaster, ...), one ELRS receiver (CRSF output), and
-  one PWM receiver, plus a matching transmitter.
+- Receivers: one SBUS receiver (FrSky, RadioMaster, ...), one ELRS receiver (CRSF output), one
+  FlySky receiver with iBUS (FS-iA6B, FS-X6B, ...) and one PWM receiver, plus a matching
+  transmitter. One of them is enough to start with.
 - Microscope or loupe, 100 µF 35 V electrolytic for C3.
 
 ## 1. Visual inspection
@@ -230,6 +231,28 @@ Rebuild with `-DHYPERION_RC_PROTOCOL=PWM`. Receiver CH1 to TP20 RC_RX, CH2 to TP
 | 9.3.2 | Unplug CH2 | `fs 1` within 60 ms. |
 | 9.3.3 | Unplug CH1 | LOST within 60 ms. |
 
+### 9.4 iBUS
+
+Rebuild with `-DHYPERION_RC_PROTOCOL=IBUS`. The receiver's iBUS "servo" output (not "sensor") to
+TP20 RC_RX. UART0 at 115200 baud 8N1, not inverted.
+
+**Set the failsafe on the transmitter first.** iBUS has no failsafe flag, and a FlySky receiver
+keeps sending frames after it loses the transmitter: the failsafe values, or the last stick
+positions for every channel without one. The firmware cannot tell held positions from a pilot who
+holds the stick. On the transmitter:
+
+- Assign a two-position switch to CH5. This is the arm switch (`RC_CH_ARM`, on = above 1700 µs).
+- Set the failsafe of CH5 to the "off" end (-100 %), CH1 and CH2 to centre, CH3 to -100 %.
+- If the receiver offers "No output" for the whole iBUS signal, use that instead: the frame timeout
+  then stops the robot.
+
+| # | Check | Pass |
+|---|---|---|
+| 9.4.1 | Frame rate | About 130-145 frames/s (7 ms). |
+| 9.4.2 | Errors over 60 s | 0 |
+| 9.4.3 | Channels | Follow the sticks; centre 1500 ±10 µs; ends about 1000 / 2000 µs. CH5 follows the arm switch. |
+| 9.4.4 | Transmitter off, with CH5 on and the CH2 and CH3 sticks held up | CH5 falls to about 1000 µs, or the line shows LOST. **If CH5 stays on, the failsafe is not set. Do not go on to step 11 and do not connect a weapon.** Note the delay. |
+
 ## 10. IMU (`hyperion_imu`)
 
 | # | Check | Pass |
@@ -255,14 +278,14 @@ limit 1 A, receiver bound and set to "No pulses" failsafe if it supports it.
 | 11.1 | Power the board with the transmitter off | Motors never move; the wheels are hard to turn by hand (braked). Green LED blinks fast (NO_LINK). |
 | 11.2 | Transmitter on, sticks centred | WAIT_NEUTRAL, then ARMED after 0.5 s; green LED solid. |
 | 11.3 | Power-cycle the board with throttle held forward; repeat with the weapon stick (CH3) up | Stays WAIT_NEUTRAL while either stick is held; arms 0.5 s after it is released. |
-| 11.4 | Drive at about 30 %, switch the transmitter off | Motors brake to a stop. Log: ARMED → NO_LINK at most RC_TIMEOUT_MS + 2 ms (62 ms) after the last good frame when frames stop, or at the next frame when the receiver raises its failsafe flag. Measure the total time from transmitter off to motors stopped (scope on a motor output, or a 240 fps video) and record it; it includes the receiver's own failsafe delay. |
+| 11.4 | Drive at about 30 %, switch the transmitter off | Motors brake to a stop. Log: ARMED → NO_LINK at most RC_TIMEOUT_MS + 2 ms (62 ms) after the last good frame when frames stop, or at the next frame when the receiver raises its failsafe flag. With iBUS and failsafe values the log shows ARMED → SWITCH_OFF. Measure the total time from transmitter off to motors stopped (scope on a motor output, or a 240 fps video) and record it; it includes the receiver's own failsafe delay. |
 | 11.5 | Transmitter off for more than 2 s, then back on with the stick held forward | Stays WAIT_NEUTRAL until the stick returns to centre. |
 | 11.6 | Pull the receiver signal wire while driving | Motors stop within 62 ms. |
 | 11.7 | Pull the receiver 5 V while driving | Motors stop within 62 ms. |
 | 11.8 | Press `w` in the console while driving | MCU resets within 250 ms (watchdog). Motors coast during the reset, then brake. Banner shows `reset by WATCHDOG`; the robot needs neutral sticks again before it moves. |
 | 11.9 | Scope on TP21 PWM1 (weapon) | Pulses only while ARMED; no pulses in every non-armed state. |
 | 11.10 | Remove and re-apply power while the transmitter is on and the stick is held | No twitch on the motor outputs during the power ramp (scope). |
-| 11.11 | Only if an arm switch is configured (`RC_CH_ARM`): switch it off while driving | Motors stop at once; re-arming needs neutral sticks. |
+| 11.11 | Only if an arm switch is configured (`RC_CH_ARM`; iBUS builds use CH5 by default): switch it off while driving | Motors stop at once; re-arming needs neutral sticks. |
 | 11.12 | Direction (see "Driving conventions" in README.md) | Right stick up: both sides drive the robot forward. Right stick right: left side forward, right side backward. Left stick (CH3) up: PWM1 pulse width rises from about 1000 to 2000 µs. Fix a wrong side by swapping its motor wires or with `MOTOR_x_REVERSED`. |
 | 11.13 | Driving at about 30 %, pull the receiver signal wire and plug it back in within about 0.5 s, stick held | Motors brake during the dropout, then drive again at once without centring the stick; log shows NO_LINK → ARMED. Repeat with the wire out for 2 s: needs neutral sticks before it drives again. |
 
@@ -485,6 +508,7 @@ Board ID: __________ Date: __________ Tester: __________ Firmware commit: ______
 | 9.1 | SBUS | rate, 0 errors, failsafe | | | |
 | 9.2 | CRSF | rate, 0 errors, failsafe | | | |
 | 9.3 | PWM | ±5 µs, failsafe | | | |
+| 9.4 | iBUS | rate, 0 errors, CH5 off with TX off | | | |
 | 10.1–10.2 | IMU ID, part, rate | 0x70, CTRL8 0x04, ~960 Hz | | | |
 | 10.3–10.4 | IMU still | 1 g ±50 mg, bias ±3 dps | | | |
 | 10.5 | Axis map | record | | | |

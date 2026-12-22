@@ -24,7 +24,7 @@ supply are not tested yet, so do not put it in a robot.**
 | PCB design | v1.2 done: DRC and schematic parity clean, [pre-order review](docs/v1.2-preorder-review-2026-11-13.md) |
 | Boards | Sponsored by PCBWay and CircuitNinja. 4 assembled boards from PCBWay and bare v1.2 PCBs have arrived |
 | Bring-up | In progress. Results of board 1 (2026-12-21): [firmware/BRINGUP.md](firmware/BRINGUP.md#results-board-1-2026-12-21) |
-| Firmware | Builds for all 8 modes. 88 host unit checks and the board simulator pass. The `blink`, `adc`, `imu` and `motor` modes have run on board 1 |
+| Firmware | Builds for all 8 modes. 118 host unit checks and the board simulator pass. The `blink`, `adc`, `imu` and `motor` modes have run on board 1 |
 | Test jig | 3D-printed pogo-pin jig designed in FreeCAD ([hardware/jig](hardware/jig)); pin-hole sizes tuned with test prints |
 
 ## Block diagram
@@ -39,7 +39,7 @@ flowchart LR
     LDO --> MCU
     VBAT --> DRVA["DRV8231A<br/>motor A"]
     VBAT --> DRVB["DRV8231A<br/>motor B"]
-    RX["RC receiver<br/>SBUS / CRSF / PWM"] -->|UART or PIO| MCU["RP2354A<br/>(RP2350, 2 MB flash)"]
+    RX["RC receiver<br/>SBUS / CRSF / iBUS / PWM"] -->|UART or PIO| MCU["RP2354A<br/>(RP2350, 2 MB flash)"]
     MCU -->|PWM IN1/IN2| DRVA
     MCU -->|PWM IN1/IN2| DRVB
     DRVA -->|IPROPI current| MCU
@@ -60,7 +60,7 @@ flowchart LR
 | Motor drivers | 2× TI DRV8231A brushed H-bridge, 4.5 to 33 V. Current regulated to about 1.5 A per channel (IPROPI, R = 1.5 kΩ, VREF = 3.3 V); current feedback to the ADC |
 | Input | 2 to 4S LiPo. AON7403 P-FET reverse-polarity protection, SMF18A TVS, battery voltage sensing |
 | Rails | 5 V buck (LMR51610) for the receiver and PWM header; 3.3 V LDO (ME6211) |
-| Receiver input | UART/RC pads for ELRS/CRSF, SBUS, iBUS and PPM, with 5 V supply. Firmware supports SBUS (PIO), CRSF (UART) and 2-channel PWM |
+| Receiver input | UART/RC pads for ELRS/CRSF, SBUS, iBUS and PPM, with 5 V supply. Firmware supports SBUS (PIO), CRSF and iBUS (UART) and 2-channel PWM |
 | Outputs | 4 PWM pads (weapon ESC, servo, spare), each with 5 V and GND |
 | IMU | LSM6DSV32X (±32 g, gyro) on SPI, for auto-invert and heading hold (planned) |
 | Programming | USB pads (UF2 bootloader, BOOT pad) and SWD pads |
@@ -101,7 +101,7 @@ git clone --depth 1 https://github.com/raspberrypi/pico-sdk ~/pico-sdk
 git -C ~/pico-sdk submodule update --init --depth 1 lib/tinyusb
 export PICO_SDK_PATH=~/pico-sdk
 
-cmake -S firmware -B firmware/build -G Ninja      # add -DHYPERION_RC_PROTOCOL=CRSF or PWM
+cmake -S firmware -B firmware/build -G Ninja      # add -DHYPERION_RC_PROTOCOL=CRSF, IBUS or PWM
 cmake --build firmware/build                      # firmware/build/hyperion_<mode>.uf2
 ```
 
@@ -110,13 +110,13 @@ Flash a `.uf2` over USB with the BOOT pad shorted at power-up (UF2 bootloader), 
 ## Testing without hardware
 
 ```sh
-make -C firmware/test     # host unit tests: SBUS/CRSF parsers, arming/failsafe, mixer (88 checks)
+make -C firmware/test     # host unit tests: SBUS/CRSF/iBUS parsers, arming/failsafe, mixer (118 checks)
 make -C firmware/sim      # unchanged firmware on a model of the board (needs pioasm from the build)
 build/failsafe_sbus -v dropout   # run one scenario with the firmware console (inside firmware/sim)
 ```
 
 The simulator models the RP2354A peripherals the firmware uses (GPIO, PWM, PIO, UART, ADC,
-watchdog) plus the IMU and DRV8231A, and feeds simulated SBUS, CRSF and PWM receivers. Its
+watchdog) plus the IMU and DRV8231A, and feeds simulated SBUS, CRSF, iBUS and PWM receivers. Its
 scenarios follow BRINGUP.md: arming, motor directions, failsafe timing, a pulled wire, watchdog,
 timer wrap and every test mode. The SBUS PIO program is executed as assembled, at 0, ±1.5 and
 ±3 % baud error. It cannot prove anything about the real board: analog behaviour (ringing,
@@ -126,8 +126,9 @@ brown-out, current chopping), USB, interrupt latency and execution time are not 
 ## Firmware features
 
 Done:
-- SBUS, CRSF and PWM receiver input with failsafe. On signal loss the drive motors brake and the
-  weapon ESC gets no pulses.
+- SBUS, CRSF, iBUS and PWM receiver input with failsafe. On signal loss the drive motors brake and
+  the weapon ESC gets no pulses. iBUS needs an arm switch on CH5 with its failsafe set to off, see
+  [firmware/README.md](firmware/README.md#safety-behaviour).
 - Arming interlock: the robot only arms with the drive stick centred and the weapon stick down.
   A dropout shorter than 1 s during a match resumes driving at once.
 - Tank mixing, DRV8231A drive, weapon ESC output on PWM1
@@ -135,7 +136,7 @@ Done:
 - Bring-up test modes, including a stall test for the drivers' thermal shutdown
 
 Planned:
-- iBUS and PPM input
+- PPM input
 - IMU auto-invert and heading hold
 - Current and battery telemetry to the transmitter
 

@@ -31,16 +31,17 @@ virtual time, counted in 150 MHz system-clock ticks:
 | DRV8231A | From the two input pads: share of each PWM period spent driving forward, reverse, braking and coasting. A floating input reads low (100 kΩ pull-down). |
 
 Receiver models in `scenarios.c` produce the signals: SBUS as a waveform on the RC_RX pad
-(100000 baud, 8E2, inverted), CRSF as bytes at 420000 baud with link statistics, PWM as servo
-pulses on both pads. Each can lose the link in three ways: output stops, output continues with a
-failsafe indication, output holds the last values with no indication.
+(100000 baud, 8E2, inverted), CRSF as bytes at 420000 baud with link statistics, iBUS as
+bytes at 115200 baud, PWM as servo pulses on both pads. Each can lose the link in three ways: output
+stops, output continues with a failsafe indication (for iBUS: the arm channel goes to its failsafe
+value), output holds the last values with no indication.
 
 Each scenario runs in its own process. `make` builds one binary per mode and protocol:
 
 | Binary | Firmware | Scenarios |
 |---|---|---|
-| `failsafe_sbus`, `failsafe_crsf`, `failsafe_pwm` | `failsafe` mode | BRINGUP.md step 11: power-up without transmitter, arming, stick held, directions and mixing, weapon output, transmitter off, failsafe flag, wire pulled (0.5 s and 2 s), watchdog, timer wrap, protocol-specific cases |
-| `drive_sbus` | `drive` mode | the same without the watchdog key |
+| `failsafe_sbus`, `failsafe_crsf`, `failsafe_ibus`, `failsafe_pwm` | `failsafe` mode | BRINGUP.md step 11: power-up without transmitter, arming, stick held, directions and mixing, weapon output, transmitter off, failsafe flag, wire pulled (0.5 s and 2 s), watchdog, timer wrap, protocol-specific cases |
+| `drive_sbus`, `drive_ibus` | `drive` mode | the same without the watchdog key |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |
 
@@ -56,7 +57,8 @@ period when it raises its failsafe flag, and the watchdog resets a hung loop aft
   flash, clock start-up, the second core, interrupt latency and execution time (handlers take no
   time), the one-PWM-period glitch when two compare values are written across a wrap.
 - `s_receiver_hold_without_flag` documents a case the firmware cannot detect: a receiver that
-  keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses".
+  keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses", and
+  with iBUS set the failsafe value of the arm channel to off.
 
 ## Checking the simulator itself
 
