@@ -1,8 +1,8 @@
 # Firmware simulator
 
-Runs the firmware from `../src`, unchanged, on a model of the Hyperion v1.2 board. It exists
-because no board has been powered yet: it checks the parts that the host unit tests in `../test`
-cannot reach (interrupts, timing, pin setup, the test modes) before hardware arrives.
+Runs the firmware from `../src`, unchanged, on a model of the Hyperion v1.2 board. It checks
+the parts that the host unit tests in `../test` cannot reach (interrupts, timing, pin setup, the test
+modes) without a board.
 
 ```
 make -C firmware/sim                        # all variants, about 1 minute

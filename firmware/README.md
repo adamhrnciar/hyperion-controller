@@ -3,7 +3,9 @@
 Firmware skeleton and bring-up test modes for the Hyperion v1.2 board (RP2354A, 2× DRV8231A,
 LSM6DSV32X). The bring-up procedure is in [BRINGUP.md](BRINGUP.md).
 
-**Status: builds, not yet run on hardware.** No v1.2 board exists yet. What has been checked:
+**Status: bring-up in progress.** The `blink`, `adc`, `imu` and `motor` modes have run on board 1
+([results](BRINGUP.md#results-board-1-2026-12-21)). Receiver input, `drive`, `failsafe` and `thermal`
+have not run on hardware. What has been checked without a board:
 
 - All 8 modes build without warnings with Pico SDK 2.3.1, using either Arch's
   `arm-none-eabi-gcc` 16.2 or Arm GNU Toolchain 15.2.rel1, for SBUS, CRSF and PWM receiver

@@ -15,15 +15,16 @@ Designed by Adam Hrnčiar (FEKT, Brno University of Technology) for the Czech Co
 
 ## Status
 
-**Revision v1.2 is being manufactured. No board has been powered yet, so nothing here is
-verified on hardware.**
+**Bring-up of v1.2 has started. Board 1 of 4 runs on USB and on a 6.4 V battery pack and drives a
+motor on both channels. Receiver input, failsafe, the current limit, thermal behaviour and 2S to 4S
+supply are not tested yet, so do not put it in a robot.**
 
 | Part | State |
 |---|---|
 | PCB design | v1.2 done: DRC and schematic parity clean, [pre-order review](docs/v1.2-preorder-review-2026-11-13.md) |
-| Boards | Sponsored by PCBWay and CircuitNinja. Bare v1.2 PCBs have arrived; 4 assembled boards are on order from PCBWay |
-| Bring-up | Planned for January 2027, following [firmware/BRINGUP.md](firmware/BRINGUP.md) |
-| Firmware | Builds for all 8 modes. 88 host unit checks and the board simulator pass. Not yet run on a board |
+| Boards | Sponsored by PCBWay and CircuitNinja. 4 assembled boards from PCBWay and bare v1.2 PCBs have arrived |
+| Bring-up | In progress. Results of board 1 (2026-12-21): [firmware/BRINGUP.md](firmware/BRINGUP.md#results-board-1-2026-12-21) |
+| Firmware | Builds for all 8 modes. 88 host unit checks and the board simulator pass. The `blink`, `adc`, `imu` and `motor` modes have run on board 1 |
 | Test jig | 3D-printed pogo-pin jig designed in FreeCAD ([hardware/jig](hardware/jig)); pin-hole sizes tuned with test prints |
 
 ## Block diagram
