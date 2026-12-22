@@ -107,7 +107,8 @@ static bool armed_now(void) {
 // --- receiver model -------------------------------------------------------------------
 typedef enum {
     FS_NO_PULSES,   // output stops when the radio link is lost
-    FS_FLAG,        // output continues: SBUS failsafe flag / CRSF link quality 0
+    FS_FLAG,        // output continues: SBUS failsafe flag / CRSF link quality 0 /
+                    // iBUS (no flag) arm channel at its failsafe value, the rest held
     FS_HOLD,        // output continues with the last values and no flag (worst case)
 } rx_fs_t;
 
@@ -152,6 +153,21 @@ __attribute__((unused)) static uint8_t crc8_dvb_s2(const uint8_t *d, size_t n) {
     return crc;
 }
 
+__attribute__((unused)) static void make_ibus(uint8_t *f, const uint16_t *us) {
+    uint16_t sum = 0xFFFF;
+    f[0] = 0x20;
+    f[1] = 0x40;
+    for (int i = 0; i < 14; i++) {
+        f[2 + 2 * i] = (uint8_t)us[i];
+        f[3 + 2 * i] = (uint8_t)(us[i] >> 8);
+    }
+    for (int i = 0; i < 30; i++) {
+        sum = (uint16_t)(sum - f[i]);
+    }
+    f[30] = (uint8_t)sum;
+    f[31] = (uint8_t)(sum >> 8);
+}
+
 static uint64_t rx_send(uint64_t t, bool link) {
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     uint8_t f[25] = {0x0F};
@@ -175,6 +191,17 @@ static uint64_t rx_send(uint64_t t, bool link) {
         }
     }
     return sim_uart_rx(t, f, sizeof(f), baud);
+#elif RC_PROTOCOL == RC_PROTOCOL_IBUS
+    uint16_t us[16];
+    memcpy(us, rx.ch, sizeof(us));
+#if RC_CH_ARM >= 0
+    if (!link && rx.fs == FS_FLAG) {
+        us[RC_CH_ARM] = 1000;
+    }
+#endif
+    uint8_t f[32];
+    make_ibus(f, us);
+    return sim_uart_rx(t, f, sizeof(f), 115200.0 * rx.baud_scale);
 #else
     // Two servo outputs, one pulse after the other, like most PWM receivers.
     (void)link;
@@ -215,8 +242,8 @@ static void rx_tick(void *arg) {
 }
 
 static void rx_lines(int level) {
-    if (RC_PROTOCOL == RC_PROTOCOL_CRSF) {
-        return;     // CRSF bytes go straight to the UART model
+    if (RC_PROTOCOL == RC_PROTOCOL_CRSF || RC_PROTOCOL == RC_PROTOCOL_IBUS) {
+        return;     // CRSF and iBUS bytes go straight to the UART model
     }
     sim_line(PIN_RC_RX, sim_now(), level);
     if (RC_PROTOCOL == RC_PROTOCOL_PWM) {
@@ -251,7 +278,8 @@ static void sticks(uint16_t steer, uint16_t throttle, uint16_t weapon) {
 }
 
 static void start(bool tx_on) {
-    rx.period_us = RC_PROTOCOL == RC_PROTOCOL_SBUS ? 9000 : RC_PROTOCOL == RC_PROTOCOL_CRSF ? 4000 : 20000;
+    rx.period_us = RC_PROTOCOL == RC_PROTOCOL_SBUS ? 9000 : RC_PROTOCOL == RC_PROTOCOL_CRSF ? 4000
+                 : RC_PROTOCOL == RC_PROTOCOL_IBUS ? 7000 : 20000;
     sticks(1500, 1500, 1000);
     rx.tx_on = tx_on;
     sim_boot(fw);
@@ -619,6 +647,92 @@ static void s_sbus_corrupt_frames(void) {
     EXPECT(b.fwd < 300, "a corrupt frame was accepted: duty %u", b.fwd);
     sim_run_ms(40);
     EXPECT(!armed_now(), "no failsafe after 90 ms of corrupt frames only");
+}
+#endif
+
+// --- iBUS ------------------------------------------------------------------------------------------
+#if RC_PROTOCOL == RC_PROTOCOL_IBUS
+// BRINGUP 9.4.4 and 11.4: transmitter off while driving with the weapon running. The receiver
+// keeps sending the held sticks and only the arm channel goes to its failsafe value.
+static void s_ibus_tx_off_stops_drive_and_weapon(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    EXPECT(sim_servo(0).pulse_us == 1800, "weapon not running before the test");
+    rx.fs = FS_FLAG;
+    rx.tx_on = false;
+    uint64_t t_off = sim_now();
+    sim_run_ms(2 * (uint32_t)FRAME_MS + 3);
+    EXPECT(both_bridges(t_off, true), "motors did not brake within two frames");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses", sim_servo(0).pulse_us);
+    // Transmitter back at once with the sticks still up: the switch went off, so no resume.
+    rx.tx_on = true;
+    uint64_t t_on = sim_now();
+    sim_run_ms(2000);
+    EXPECT(!driven_between(t_on, sim_now()), "robot drove on reconnect with the stick held");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon restarted on reconnect with the stick up");
+}
+
+// Signal lost with the weapon running and the drive stick held, wire pulled.
+static void s_ibus_wire_pulled_stops_weapon(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    rx_power(false);
+    uint64_t t_cut = sim_now();
+    sim_run_ms(RC_TIMEOUT_MS + (uint32_t)FRAME_MS + 5);
+    EXPECT(both_bridges(t_cut, true), "motors did not brake");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses", sim_servo(0).pulse_us);
+}
+
+// Bad frames only: wrong checksum, truncated, wrong header. None may be accepted, and the
+// timeout must stop the robot. A valid frame with a zero channel is failsafe at once.
+static void s_ibus_corrupt_frames(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    sim_run_ms(100);
+    rx_power(false);
+    sim_run_ms(10);
+    uint16_t full[16];
+    for (int i = 0; i < 16; i++) {
+        full[i] = 2000;                 // would be full throttle if it were accepted
+    }
+    uint8_t f[32];
+    make_ibus(f, full);
+    uint64_t t = sim_now();
+    for (int i = 0; i < 12; i++) {
+        uint8_t bad[32];
+        memcpy(bad, f, sizeof(bad));
+        size_t len = sizeof(bad);
+        switch (i % 3) {
+        case 0: bad[30] ^= 0x01; break;
+        case 1: len = 20; break;
+        case 2: bad[1] = 0x41; break;
+        }
+        sim_uart_rx(t + MS(7) * (uint64_t)i, bad, len, 115200);
+    }
+    sim_run_ms(40);
+    EXPECT(sim_bridge(0).fwd < 300, "a corrupt frame was accepted: duty %u", sim_bridge(0).fwd);
+    sim_run_ms(40);
+    EXPECT(!armed_now(), "no failsafe with corrupt frames only");
+}
+
+static void s_ibus_zero_channel(void) {
+    boot_armed();
+    sticks(1500, 0, 1000);              // 0 us would clamp to full reverse
+    uint64_t t = sim_now();
+    sim_run_ms(500);
+    EXPECT(!driven_between(t, sim_now()), "a throttle channel of 0 us drove the motors");
+    EXPECT(!armed_now(), "armed with a throttle channel of 0 us");
+}
+
+// CH5 is the arm switch by default, so a robot without that setup does not arm.
+static void s_ibus_needs_arm_switch(void) {
+    start(true);
+    rx.ch[4] = 1500;
+    sim_run_ms(2000);
+    EXPECT(!armed_now(), "armed without the arm switch on CH5");
 }
 #endif
 
@@ -997,6 +1111,13 @@ static const scenario_t scenarios[] = {
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     S(s_sbus_baud_tolerance),
     S(s_sbus_corrupt_frames),
+#endif
+#if RC_PROTOCOL == RC_PROTOCOL_IBUS
+    S(s_ibus_tx_off_stops_drive_and_weapon),
+    S(s_ibus_wire_pulled_stops_weapon),
+    S(s_ibus_corrupt_frames),
+    S(s_ibus_zero_channel),
+    S(s_ibus_needs_arm_switch),
 #endif
 #if RC_PROTOCOL == RC_PROTOCOL_PWM
     S(s_pwm_ch1_wire_break),

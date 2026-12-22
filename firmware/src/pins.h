@@ -8,7 +8,7 @@
 #pragma once
 
 // --- Receiver port (TP19 RC_TX, TP20 RC_RX/SBUS) ------------------------------
-// UART0 pins. CRSF uses the hardware UART; SBUS uses PIO with the pad input
+// UART0 pins. CRSF and iBUS use the hardware UART; SBUS uses PIO with the pad input
 // inverted (GPIO INOVER); PWM/PPM input uses edge capture on the same pads.
 #define PIN_RC_TX           0   // net CRSF_TX,   U1 pad 2,  TP19
 #define PIN_RC_RX           1   // net CRSF_RX,   U1 pad 3,  TP20 (SBUS input)

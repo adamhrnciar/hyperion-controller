@@ -12,13 +12,15 @@ BUILD   := build
 PIOASM  ?= $(firstword $(wildcard ../build/pioasm/pioasm) $(shell command -v pioasm 2>/dev/null))
 
 FW_SRCS := main.c bringup.c drive.c motor.c servo_out.c sense.c imu.c rc_input.c sbus_pio.c \
-           crsf_uart.c rc_pwm.c core/rc.c core/sbus.c core/crsf.c core/arming.c core/mixer.c
+           crsf_uart.c ibus_uart.c rc_pwm.c core/rc.c core/sbus.c core/crsf.c core/ibus.c \
+           core/arming.c core/mixer.c
 SIM_SRCS := simhw.c scenarios.c
 
 # name:MODE:PROTOCOL[:extra define]
 VARIANTS := failsafe_sbus:FAILSAFE:SBUS failsafe_crsf:FAILSAFE:CRSF failsafe_pwm:FAILSAFE:PWM \
+            failsafe_ibus:FAILSAFE:IBUS drive_ibus:DRIVE:IBUS \
             drive_sbus:DRIVE:SBUS armswitch_sbus:FAILSAFE:SBUS:RC_CH_ARM=4 \
-            rc_sbus:RC:SBUS rc_crsf:RC:CRSF rc_pwm:RC:PWM \
+            rc_sbus:RC:SBUS rc_crsf:RC:CRSF rc_ibus:RC:IBUS rc_pwm:RC:PWM \
             blink:BLINK:SBUS adc:ADC:SBUS imu:IMU:SBUS motor:MOTOR:SBUS thermal:THERMAL:SBUS
 NAMES   := $(foreach v,$(VARIANTS),$(word 1,$(subst :, ,$(v))))
 

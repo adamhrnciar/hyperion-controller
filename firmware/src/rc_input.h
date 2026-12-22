@@ -28,4 +28,5 @@ void rc_input_count_errors(uint32_t errors_total);
 
 void sbus_rx_init(void);
 void crsf_rx_init(void);
+void ibus_rx_init(void);
 void rc_pwm_init(void);

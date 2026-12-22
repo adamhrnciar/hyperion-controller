@@ -18,6 +18,7 @@ void rc_input_init(void) {
     switch (RC_PROTOCOL) {
     case RC_PROTOCOL_SBUS: sbus_rx_init(); break;
     case RC_PROTOCOL_CRSF: crsf_rx_init(); break;
+    case RC_PROTOCOL_IBUS: ibus_rx_init(); break;
     case RC_PROTOCOL_PWM:  rc_pwm_init();  break;
     }
 }
@@ -26,6 +27,7 @@ const char *rc_input_protocol_name(void) {
     switch (RC_PROTOCOL) {
     case RC_PROTOCOL_SBUS: return "SBUS (PIO, inverted)";
     case RC_PROTOCOL_CRSF: return "CRSF (UART0 420k)";
+    case RC_PROTOCOL_IBUS: return "iBUS (UART0 115k2)";
     case RC_PROTOCOL_PWM:  return "PWM (CH1 RC_RX, CH2 RC_TX)";
     }
     return "?";
