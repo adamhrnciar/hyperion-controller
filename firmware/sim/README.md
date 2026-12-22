@@ -27,7 +27,7 @@ virtual time, counted in 150 MHz system-clock ticks:
 | UART0 | PL011 receive FIFO, interrupt at 4 bytes or after 32 idle bit times, baud and pin-mux check. |
 | Watchdog | Resets when not fed in time; all pads return to inputs. |
 | ADC | VBAT divider, IPROPI (1500 µA/A into 1.5 kΩ), temperature sensor. |
-| IMU | LSM6DSV32X registers used by the driver: WHO_AM_I, software reset, IF_INC, ODR, full scales, data-ready on INT1, output data in the configured scale. |
+| IMU | LSM6DSV32X, or a ±16 g LSM6DSV16X/LSM6DSV: registers used by the driver: WHO_AM_I, software reset, IF_INC, ODR, full scales, data-ready on INT1, output data in the configured scale. |
 | DRV8231A | From the two input pads: share of each PWM period spent driving forward, reverse, braking and coasting. A floating input reads low (100 kΩ pull-down). |
 
 Receiver models in `scenarios.c` produce the signals: SBUS as a waveform on the RC_RX pad

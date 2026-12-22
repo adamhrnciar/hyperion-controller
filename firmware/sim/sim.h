@@ -84,5 +84,7 @@ typedef struct {
     bool fitted;                        // false = no answer on SPI (MISO floats high)
     double acc_mg[3], gyro_dps[3], temp_c;
     uint32_t reset_us;                  // how long SW_RESET stays set
+    uint8_t ctrl8_reset;                // 0x04 = LSM6DSV32X, 0x00 = LSM6DSV16X or LSM6DSV
+    int ctrl8_left;                     // CTRL8 left by earlier firmware (warm restart), -1 = none
 } sim_imu_t;
 extern sim_imu_t sim_imu;

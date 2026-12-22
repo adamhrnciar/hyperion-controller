@@ -235,8 +235,9 @@ Rebuild with `-DHYPERION_RC_PROTOCOL=PWM`. Receiver CH1 to TP20 RC_RX, CH2 to TP
 | # | Check | Pass |
 |---|---|---|
 | 10.1 | WHO_AM_I | 0x70. If it reads 0x00 or 0xFF: check U6 soldering, IMU_CS (GPIO17) and SPI pins. |
+| 10.1a | Fitted part | `CTRL8 after reset 0x04: LSM6DSV32X`. With 0x00 the part is an LSM6DSV16X or LSM6DSV: the scale is still right, but it is not the ordered part. Compare the marking on U6 (`T5` = LSM6DSV32X, `S6` = LSM6DSV16X, `V3` = LSM6DSV). |
 | 10.2 | Data rate | About 960 samples/s (gyro data-ready on INT1, GPIO20). 0 means INT1 is not reaching the MCU. |
-| 10.3 | Board flat, top up, still | \|a\| = 1000 ±50 mg, one axis about ±1000 mg, the other two within ±50 mg. Record which axis and sign points up. |
+| 10.3 | Board flat, top up, still | `1 g check PASS`: \|a\| = 1000 ±50 mg, one axis about ±1000 mg, the other two within ±50 mg. Record which axis and sign points up. |
 | 10.4 | Gyro bias, still | Each axis within ±3 dps. |
 | 10.5 | Rotate the board 90° by hand about each edge | The matching gyro axis responds; record the axis and sign for each board edge (needed for auto-invert and heading hold). |
 | 10.6 | Turn the board upside down | The vertical axis reverses sign. |
@@ -436,6 +437,12 @@ The cause is not settled yet. It was first put down to PCBWay fitting an LSM6DSV
   table. ST does not document that case.
 - So the board has either the right part with a wrong register setting, or a different part. The
   reset value of CTRL8, which tells them apart, was not read.
+- The firmware now reads that value after a software reset, sets the range and scale of the part it
+  finds and checks the result against 1 g. **Repeat step 10 with the new `hyperion_imu.uf2`**; the
+  line `CTRL8 after reset` settles the question. PX4, ArduPilot and Betaflight use the same method.
+  ST itself says only that hidden registers tell the parts apart
+  ([forum](https://community.st.com/mems-sensors-48/who-am-i-values-for-lsm6dsv-et-lsm6dsv32x-167432)),
+  so confirm it once with the marking.
 
 Do not open a claim with PCBWay on the old reading. Read the marking on U6 first. The first line is
 a two-character part code, the last line the date code (year digit and week):
@@ -478,7 +485,7 @@ Board ID: __________ Date: __________ Tester: __________ Firmware commit: ______
 | 9.1 | SBUS | rate, 0 errors, failsafe | | | |
 | 9.2 | CRSF | rate, 0 errors, failsafe | | | |
 | 9.3 | PWM | ±5 µs, failsafe | | | |
-| 10.1–10.2 | IMU ID, rate | 0x70, ~960 Hz | | | |
+| 10.1–10.2 | IMU ID, part, rate | 0x70, CTRL8 0x04, ~960 Hz | | | |
 | 10.3–10.4 | IMU still | 1 g ±50 mg, bias ±3 dps | | | |
 | 10.5 | Axis map | record | | | |
 | 11.1–11.3 | Arming interlocks | no motion | | | |

@@ -33,7 +33,8 @@ bool sim_echo;
 uint32_t sim_vbat_mv = 7400;
 uint32_t sim_motor_ma[2];
 double sim_mcu_temp_c = 30.0;
-sim_imu_t sim_imu = {.fitted = true, .acc_mg = {0, 0, 1000}, .temp_c = 25.0, .reset_us = 50};
+sim_imu_t sim_imu = {.fitted = true, .acc_mg = {0, 0, 1000}, .temp_c = 25.0, .reset_us = 50,
+                     .ctrl8_reset = 0x04, .ctrl8_left = -1};
 
 static void advance(uint64_t target);
 static void trace_mark_all(void);
@@ -553,6 +554,7 @@ static void imu_reset_regs(void) {
     memset(imu.r, 0, sizeof(imu.r));
     imu.r[0x0F] = 0x70;     // WHO_AM_I
     imu.r[0x12] = 0x44;     // CTRL3: BDU, IF_INC
+    imu.r[0x17] = sim_imu.ctrl8_reset;
 }
 
 static double odr_hz(uint8_t code) {
@@ -584,7 +586,10 @@ static uint8_t imu_rd(uint8_t a) {
         return imu.r[a];
     }
     static const double g_mdps[16] = {4.375, 8.75, 17.5, 35, 70, [0x0C] = 140};
-    static const double xl_mg[4] = {0.122, 0.244, 0.488, 0.976};
+    // FS_XL 00..11 is +-2..16 g, or +-4..32 g on the LSM6DSV32X with CTRL8 bit 2 set. ST forbids
+    // clearing that bit on the LSM6DSV32X; ArduPilot reports that it then uses the +-16 g scale.
+    static const double xl_mg[4] = {0.061, 0.122, 0.244, 0.488};
+    double xl_mul = (imu.r[0x17] & 0x04) ? 2.0 : 1.0;
     int16_t v = 0;
     int i = (a - 0x20) / 2;
     if (i == 0) {
@@ -598,7 +603,7 @@ static uint8_t imu_rd(uint8_t a) {
             imu.g_read_idx = imu_sample_idx();      // reading an output high byte clears DRDY
         }
     } else if (odr_hz(imu.r[0x10]) > 0) {
-        v = sat16(sim_imu.acc_mg[i - 4] / xl_mg[imu.r[0x17] & 3]);
+        v = sat16(sim_imu.acc_mg[i - 4] / (xl_mg[imu.r[0x17] & 3] * xl_mul));
     }
     return (uint8_t)((a & 1) ? (uint16_t)v >> 8 : (uint16_t)v & 0xFF);
 }
@@ -612,6 +617,9 @@ static void imu_wr(uint8_t a, uint8_t v) {
         imu.r[0x12] |= 1;
         imu.reset_done = now_tk + US(sim_imu.reset_us);
         return;
+    }
+    if (a == 0x17 && ((v ^ sim_imu.ctrl8_reset) & 0x04)) {
+        sim_fault("CTRL8 = 0x%02X: bit 2 must keep its reset value on this part", v);
     }
     if (a == 0x11 && (imu.r[a] & 0x0F) != (v & 0x0F)) {
         imu.g_t0 = now_tk;
@@ -1269,6 +1277,9 @@ void sim_reset(void) {
 void sim_boot(void (*entry)(void)) {
     static char stack[1 << 20];
     fw_entry = entry;
+    if (sim_imu.ctrl8_left >= 0) {
+        imu.r[0x17] = (uint8_t)sim_imu.ctrl8_left;
+    }
     getcontext(&fw_ctx);
     fw_ctx.uc_stack.ss_sp = stack;
     fw_ctx.uc_stack.ss_size = sizeof(stack);

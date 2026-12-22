@@ -103,7 +103,7 @@ Main `config.h` settings: `RC_TIMEOUT_MS` (60), channel map (`RC_CH_STEER` = CH1
 | `blink` | `hyperion_blink.uf2` | Green LED at 1 Hz, PWM1–4 pads toggle at 1/2/4/8 Hz, heartbeat on USB. |
 | `adc` | `hyperion_adc.uf2` | VBAT, IPROPI A/B and MCU temperature, raw and converted. |
 | `rc` | `hyperion_rc.uf2` | Receiver decode: frame rate, errors, failsafe flags, CH1–8. Motors off. |
-| `imu` | `hyperion_imu.uf2` | LSM6DSV32X WHO_AM_I, gyro bias, accel/gyro/temperature at 10 Hz, sample rate. |
+| `imu` | `hyperion_imu.uf2` | IMU part detection (LSM6DSV32X, or LSM6DSV16X/LSM6DSV), 1 g check, gyro bias, accel/gyro/temperature at 10 Hz, sample rate. |
 | `motor` | `hyperion_motor.uf2` | Interactive single-channel test over USB: direction, duty, decay mode, brake, with current and VBAT readout. Each key press runs for 3 s. |
 | `failsafe` | `hyperion_failsafe.uf2` | `drive` with every arming transition logged (frame age, time since last good frame); `w` hangs the loop to test the watchdog. |
 | `thermal` | `hyperion_thermal.uf2` | 100 % stall on one or both channels; logs CSV and the time to DRV8231A thermal shutdown. |
@@ -190,6 +190,10 @@ sim/                     Board model and scenarios that run the whole firmware o
   the pin is handed to PIO. The pad has a pull-down so a missing receiver reads as an idle line.
 - RP2350 GPIOs are 5 V tolerant when IOVDD is present; the ADC pins (VBAT, IPROPI) are not, but
   they only see divided or IPROPI-limited voltages.
+- The LSM6DSV32X, LSM6DSV16X and LSM6DSV share footprint and WHO_AM_I (0x70). `imu_init()` tells
+  them apart by the reset value of CTRL8 (0x04 or 0x00) and picks the range and scale: ±32 g on the
+  LSM6DSV32X, ±16 g on the others. Any other value makes the init fail. CTRL8 bit 2 must keep its
+  reset value.
 - The red LED is a hard-wired power LED; only the green LED is under firmware control.
 
 ## Not done yet

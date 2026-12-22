@@ -15,15 +15,25 @@
 #define REG_CTRL2       0x11    // [6:4] OP_MODE_G,  [3:0] ODR_G
 #define REG_CTRL3       0x12    // bit7 BOOT, bit6 BDU, bit2 IF_INC, bit0 SW_RESET
 #define REG_CTRL6       0x15    // [3:0] FS_G
-#define REG_CTRL8       0x17    // [1:0] FS_XL
+#define REG_CTRL8       0x17    // bit2 fixed per part, [1:0] FS_XL
 #define REG_OUT_TEMP_L  0x20    // temp (2), gyro xyz (6), accel xyz (6), consecutive
 
 #define ODR_960HZ       0x09
 #define FS_G_2000DPS    0x04
-#define FS_XL_32G       0x03
+
+// CTRL8 bit 2 has no name in the datasheets. It must stay 1 on the LSM6DSV32X (reset value
+// 0x04) and 0 on the LSM6DSV16X and LSM6DSV (reset value 0x00).
+#define CTRL8_RESET_32X 0x04
+#define CTRL8_RESET_16G 0x00
+#define CTRL8_32X_32G   0x07    // bit 2 | FS_XL 11 = +-32 g
+#define CTRL8_16G_16G   0x03    // FS_XL 11 = +-16 g
 #define CTRL3_SW_RESET  0x01
 #define CTRL3_IF_INC    0x04
 #define CTRL3_BDU       0x40
+
+static imu_part_t part;
+static uint8_t ctrl8_reset;
+static float accel_mg_per_lsb;
 
 // spi_*_blocking return only after the bus is idle, so CS can follow directly.
 static inline void cs(bool level) {
@@ -55,7 +65,32 @@ uint8_t imu_who_am_i(void) {
     return imu_read_reg(REG_WHO_AM_I);
 }
 
+imu_part_t imu_part(void) {
+    return part;
+}
+
+const char *imu_part_name(void) {
+    switch (part) {
+    case IMU_PART_LSM6DSV32X:  return "LSM6DSV32X (+-32 g)";
+    case IMU_PART_LSM6DSV_16G: return "LSM6DSV16X or LSM6DSV (+-16 g)";
+    case IMU_PART_UNKNOWN:     break;
+    }
+    return "unknown";
+}
+
+uint8_t imu_ctrl8_reset_value(void) {
+    return ctrl8_reset;
+}
+
+float imu_accel_mg(int16_t raw) {
+    return (float)raw * accel_mg_per_lsb;
+}
+
 bool imu_init(void) {
+    part = IMU_PART_UNKNOWN;
+    ctrl8_reset = 0xFF;
+    accel_mg_per_lsb = 0.0f;
+
     gpio_init(PIN_IMU_CS);
     gpio_put(PIN_IMU_CS, 1);
     gpio_set_dir(PIN_IMU_CS, GPIO_OUT);
@@ -72,7 +107,7 @@ bool imu_init(void) {
 
     sleep_ms(10);   // boot time after power-up
 
-    if (imu_who_am_i() != LSM6DSV32X_WHO_AM_I_VALUE) {
+    if (imu_who_am_i() != LSM6DSV_WHO_AM_I_VALUE) {
         return false;
     }
 
@@ -88,15 +123,34 @@ bool imu_init(void) {
         sleep_ms(1);
     }
 
+    // Only the reset value identifies the part: before the reset, CTRL8 still holds whatever
+    // the firmware wrote before a warm restart.
+    ctrl8_reset = imu_read_reg(REG_CTRL8);
+    uint8_t ctrl8;
+    switch (ctrl8_reset) {
+    case CTRL8_RESET_32X:
+        part = IMU_PART_LSM6DSV32X;
+        ctrl8 = CTRL8_32X_32G;
+        accel_mg_per_lsb = 0.976f;
+        break;
+    case CTRL8_RESET_16G:
+        part = IMU_PART_LSM6DSV_16G;
+        ctrl8 = CTRL8_16G_16G;
+        accel_mg_per_lsb = 0.488f;
+        break;
+    default:
+        return false;
+    }
+
     imu_write_reg(REG_IF_CFG, 0x01);                    // SPI only
     imu_write_reg(REG_CTRL3, CTRL3_BDU | CTRL3_IF_INC);
     imu_write_reg(REG_CTRL6, FS_G_2000DPS);
-    imu_write_reg(REG_CTRL8, FS_XL_32G);
+    imu_write_reg(REG_CTRL8, ctrl8);
     imu_write_reg(REG_INT1_CTRL, 0x02);                 // gyro data ready on INT1
     imu_write_reg(REG_CTRL1, ODR_960HZ);                // high-performance mode
     imu_write_reg(REG_CTRL2, ODR_960HZ);
 
-    return imu_read_reg(REG_CTRL8) == FS_XL_32G;
+    return imu_read_reg(REG_CTRL8) == ctrl8;
 }
 
 bool imu_data_ready(void) {

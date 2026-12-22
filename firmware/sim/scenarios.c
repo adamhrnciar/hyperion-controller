@@ -716,7 +716,7 @@ static void s_rc_mode(void) {
 #endif
 
 #if HYPERION_MODE == HYPERION_MODE_IMU
-static void s_imu_mode(void) {
+static void imu_mode_reads_true_values(void) {
     sim_imu.acc_mg[0] = 30;
     sim_imu.acc_mg[1] = -20;
     sim_imu.acc_mg[2] = 1000;
@@ -728,6 +728,7 @@ static void s_imu_mode(void) {
     sim_run_ms(1500);
     const char *line = NULL;
     EXPECT(sim_log_find("WHO_AM_I 0x70 OK", 0, NULL), "WHO_AM_I check failed");
+    EXPECT(sim_log_find("1 g check PASS", 0, NULL), "1 g check did not pass");
     EXPECT(sim_log_find("samples in 1 s", 0, &line), "no bias line");
     int n = 0;
     float bx = 0, by = 0, bz = 0;
@@ -754,6 +755,59 @@ static void s_imu_mode(void) {
         EXPECT(fabsf(temp - 31.5f) < 0.1f, "temperature %.1f, expected 31.5", temp);
         EXPECT(hz >= 940 && hz <= 980, "sample rate %d Hz", hz);
     }
+}
+
+static void s_imu_mode(void) {
+    imu_mode_reads_true_values();
+    EXPECT(sim_log_find("0x04: LSM6DSV32X (+-32 g)", 0, NULL), "LSM6DSV32X not identified");
+    EXPECT(!sim_log_find("WARNING", 0, NULL), "warning with the ordered part fitted");
+}
+
+// BRINGUP 10.3: a +-16 g part must read 1000 mg as well, and be reported.
+static void s_imu_16g_part(void) {
+    sim_imu.ctrl8_reset = 0x00;
+    imu_mode_reads_true_values();
+    EXPECT(sim_log_find("0x00: LSM6DSV16X or LSM6DSV (+-16 g)", 0, NULL), "16 g part not identified");
+    EXPECT(sim_log_find("WARNING", 0, NULL), "no warning about the wrong part");
+}
+
+// Full scale: 20 g is inside the range of the LSM6DSV32X only.
+static void s_imu_32g_range(void) {
+    sim_boot(fw);
+    sim_run_ms(1500);
+    sim_imu.acc_mg[2] = 20000;
+    sim_run_ms(300);
+    const char *line = NULL;
+    float ax = 0, ay = 0, az = 0;
+    EXPECT(sim_log_find("acc ", sim_now() - MS(150), &line), "no data line");
+    if (line) {
+        sscanf(line, "acc %f %f %f", &ax, &ay, &az);
+    }
+    EXPECT(fabsf(az - 20000) < 5, "20 g reads %.0f mg", az);
+}
+
+// Flashing or a watchdog reset does not power-cycle the IMU: CTRL8 still holds what the
+// earlier firmware wrote (4fa5f62 wrote 0x03). Only the value after a software reset counts.
+static void s_imu_warm_restart(void) {
+    sim_imu.ctrl8_left = 0x03;
+    imu_mode_reads_true_values();
+    EXPECT(sim_log_find("0x04: LSM6DSV32X (+-32 g)", 0, NULL), "misidentified after a warm restart");
+}
+
+static void s_imu_unknown_part(void) {
+    sim_imu.ctrl8_reset = 0x10;
+    sim_boot(fw);
+    sim_run_ms(1500);
+    EXPECT(sim_log_find("init FAILED, WHO_AM_I = 0x70 (expect 0x70), CTRL8 after reset = 0x10", 0, NULL),
+           "unknown CTRL8 reset value not reported");
+    EXPECT(!sim_log_find("acc ", 0, NULL), "data shown for an unknown part");
+}
+
+static void s_imu_wrong_1g(void) {
+    sim_imu.acc_mg[2] = 1986;       // what board 1 showed with the wrong scale
+    sim_boot(fw);
+    sim_run_ms(1500);
+    EXPECT(sim_log_find("1 g check FAIL", 0, NULL), "2 g at rest passed the 1 g check");
 }
 
 static void s_imu_missing(void) {
@@ -958,6 +1012,11 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_IMU
     S(s_imu_mode),
+    S(s_imu_16g_part),
+    S(s_imu_32g_range),
+    S(s_imu_warm_restart),
+    S(s_imu_unknown_part),
+    S(s_imu_wrong_1g),
     S(s_imu_missing),
     S(s_imu_slow_reset),
 #endif
