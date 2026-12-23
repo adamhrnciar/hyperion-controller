@@ -402,11 +402,26 @@ static void s_weapon_output(void) {
     sim_run_ms(RC_TIMEOUT_MS + (uint32_t)FRAME_MS + 5);
     EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses after link loss",
            sim_servo(0).pulse_us);
-    // Back within the resume window with the weapon stick still up: the robot re-arms
-    // (short dropout) and the weapon follows the stick again.
+    // Back within the resume window with both sticks still held: the robot drives on, the
+    // weapon stays off until its stick has been low once.
+    sticks(1500, 1650, 1800);
     rx.tx_on = true;
-    sim_run_ms(100);
-    EXPECT(sim_servo(0).pulse_us == 1800, "weapon did not resume after a short dropout");
+    uint64_t t_back = sim_now();
+    sim_run_ms(500);
+    BRIDGE(0, 263, 0, 737, 0, "driving again after a short dropout");
+    const servo_ev_t *ev;
+    size_t n = sim_servo_trace(&ev);
+    for (size_t i = 0; i < n; i++) {
+        EXPECT(ev[i].tk < t_back || ev[i].idx != 0 || ev[i].s.pulse_us == 0,
+               "weapon restarted by itself after a short dropout: %u us", ev[i].s.pulse_us);
+    }
+    sticks(1500, 1650, 1000);
+    sim_run_ms(60);
+    EXPECT(sim_servo(0).pulse_us == 1000, "PWM1 %u us with the weapon stick low, expected 1000",
+           sim_servo(0).pulse_us);
+    sticks(1500, 1650, 1800);
+    sim_run_ms(60);
+    EXPECT(sim_servo(0).pulse_us == 1800, "weapon does not follow the stick after it was low");
 }
 #endif
 

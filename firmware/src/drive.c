@@ -44,6 +44,7 @@ void drive_run(bool verbose) {
     uint32_t last_good_frame_ms = 0;
     bool link_was_ok = false;
     bool no_battery_was = false;
+    bool weapon_unlocked = false;   // weapon stick seen low since the last (re-)arming
 
     rc_input_init();
     printf("drive: receiver %s, timeout %d ms, neutral hold %d ms, resume window %d ms\n",
@@ -89,8 +90,13 @@ void drive_run(bool verbose) {
             mixer_tank(thr, steer, &left, &right);
             motor_set(MOTOR_LEFT == 0 ? MOTOR_A : MOTOR_B, left);
             motor_set(MOTOR_LEFT == 0 ? MOTOR_B : MOTOR_A, right);
-            servo_out_set_us(0, weapon_present(&f) ? f.us[RC_CH_WEAPON] : SERVO_FAILSAFE_US);
+            // After a short dropout the robot drives on at once, but the weapon must not
+            // spin up by itself.
+            weapon_unlocked = weapon_unlocked || weapon_low(&f);
+            servo_out_set_us(0, weapon_unlocked && weapon_present(&f) ? f.us[RC_CH_WEAPON]
+                                                                      : SERVO_FAILSAFE_US);
         } else {
+            weapon_unlocked = false;
             servo_out_off_all();    // motors already braking via motor_arm(false)
         }
 

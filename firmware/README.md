@@ -138,6 +138,7 @@ console.
 - Match dropouts: if the link drops while armed and comes back within `ARM_RESUME_MS` (1 s) of the
   last good frame, the
   robot re-arms at once and follows the sticks again; it only brakes for the dropout itself.
+  The weapon output stays off until the weapon stick has been low (≤ 1100 µs) once.
   After a longer outage (transmitter switched off and on), after power-up, or after the arm switch
   was off, the sticks must be neutral for 500 ms first, so the robot cannot jump.
 - Link loss: no valid frame for `RC_TIMEOUT_MS` (60 ms), the SBUS failsafe bit, CRSF link
