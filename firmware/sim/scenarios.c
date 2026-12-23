@@ -109,6 +109,7 @@ static bool armed_now(void) {
 typedef enum {
     FS_NO_PULSES,   // output stops when the radio link is lost
     FS_FLAG,        // output continues: SBUS failsafe flag / CRSF link quality 0
+    FS_LOST,        // output continues with the last values and the SBUS frame-lost flag only
     FS_HOLD,        // output continues with the last values and no flag (worst case)
 } rx_fs_t;
 
@@ -157,7 +158,7 @@ static uint64_t rx_send(uint64_t t, bool link) {
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     uint8_t f[25] = {0x0F};
     pack11(rx.ch, &f[1]);
-    f[23] = link ? 0x00 : (rx.fs == FS_FLAG ? 0x0C : 0x00);
+    f[23] = link ? 0x00 : (rx.fs == FS_FLAG ? 0x0C : rx.fs == FS_LOST ? 0x04 : 0x00);
     f[24] = 0x00;
     return sim_line_uart(PIN_RC_RX, t, f, sizeof(f), 100000.0 * rx.baud_scale, true, 2, true);
 #elif RC_PROTOCOL == RC_PROTOCOL_CRSF
@@ -665,6 +666,29 @@ static void s_sbus_baud_tolerance(void) {
            "decode errors within +-3 %% baud error");
 }
 
+// Frames that only repeat old values (frame lost, no failsafe flag): fine for a short fade,
+// not for ever.
+static void s_sbus_frame_lost(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    rx.fs = FS_LOST;
+    rx.tx_on = false;
+    sim_run_ms(500);
+    BRIDGE(0, 263, 0, 737, 0, "0.5 s of lost frames");
+    rx.tx_on = true;
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "good frames again");
+    rx.tx_on = false;
+    uint64_t t_off = sim_now();
+    sim_run_ms(3000);
+    uint64_t t_stop = both_bridges(t_off, true);
+    double dt = t_stop ? ms_of(t_stop - rx.last_end) : INFINITY;
+    printf("    last good frame -> braking with lost frames only: %.0f ms\n", dt);
+    EXPECT(dt <= RC_LOST_HOLD_MS + 2.1, "lost frames keep the motors running for %.0f ms", dt);
+    EXPECT(sim_servo(0).pulse_us == 0, "lost frames keep the weapon running");
+}
+
 // A frame cut short, a bad header and a parity error must each cost only that frame.
 static void s_sbus_corrupt_frames(void) {
     boot_armed();
@@ -1152,6 +1176,7 @@ static const scenario_t scenarios[] = {
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     S(s_sbus_baud_tolerance),
     S(s_sbus_corrupt_frames),
+    S(s_sbus_frame_lost),
 #endif
 #if RC_PROTOCOL == RC_PROTOCOL_PWM
     S(s_pwm_ch1_wire_break),

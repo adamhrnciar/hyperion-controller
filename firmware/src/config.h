@@ -35,6 +35,14 @@
 #define RC_TIMEOUT_MS           60
 #endif
 
+// SBUS receivers mark a repeated frame "frame lost" and raise the failsafe flag only later.
+// Such frames keep the robot driving on the held values, but only for this long after the last
+// frame with new data; then they count as failsafe. Set it to RC_TIMEOUT_MS to stop as early
+// as with the other protocols, at the price of braking in every short fade.
+#ifndef RC_LOST_HOLD_MS
+#define RC_LOST_HOLD_MS         1000
+#endif
+
 // Channel assignment, 0-based (0 = CH1). Defaults follow the AETR order used by
 // EdgeTX/OpenTX, FrSky, FlySky and ELRS on a Mode 2 transmitter: the right stick
 // drives (CH1 left/right, CH2 up/down), the left stick's throttle axis (CH3, not

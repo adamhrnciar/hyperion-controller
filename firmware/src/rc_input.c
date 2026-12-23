@@ -11,6 +11,8 @@ static rc_frame_t latest;
 // must not look fresh again.
 static uint64_t latest_us;
 static bool have_frame;
+static uint64_t fresh_us;       // last frame without the frame-lost flag
+static bool have_fresh;
 static uint32_t frames;
 static uint32_t errors;
 
@@ -36,6 +38,10 @@ void rc_input_publish(const rc_frame_t *f) {
     latest = *f;
     latest_us = time_us_64();
     have_frame = true;
+    if (!f->frame_lost) {
+        fresh_us = latest_us;
+        have_fresh = true;
+    }
     frames++;
 }
 
@@ -48,9 +54,15 @@ bool rc_input_latest(rc_frame_t *out, uint32_t *age_ms) {
     bool have = have_frame;
     *out = latest;
     uint64_t t = latest_us;
+    bool held_only = !have_fresh;
+    uint64_t t_fresh = fresh_us;
     restore_interrupts(irq);
 
-    uint64_t age = (time_us_64() - t) / 1000u;
+    uint64_t now = time_us_64();
+    if (out->frame_lost && (held_only || now - t_fresh > RC_LOST_HOLD_MS * 1000u)) {
+        out->failsafe = true;
+    }
+    uint64_t age = (now - t) / 1000u;
     *age_ms = !have || age > UINT32_MAX ? UINT32_MAX : (uint32_t)age;
     return have;
 }
