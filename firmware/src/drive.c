@@ -70,6 +70,7 @@ void drive_run(bool verbose) {
             .link_ok = link_ok,
             .sticks_neutral = thr == 0 && steer == 0 && weapon_low(&f),
             .arm_switch = link_ok && arm_switch_on(&f),
+            .link_age_ms = now - last_good_frame_ms,
         };
         arming_update(&arm, &in, now);
         motor_arm(arming_motors_enabled(&arm));

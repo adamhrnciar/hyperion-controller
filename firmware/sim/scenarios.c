@@ -486,6 +486,34 @@ static void s_dropout_resume(void) {
     EXPECT(armed_now(), "did not re-arm after the stick was centred");
 }
 
+// --- the resume window (ARM_RESUME_MS) is measured from the last good frame ----------------------
+static void dropout_of(uint32_t ms) {
+    while (sim_now() < rx.last_end) {
+        sim_run_until(sim_now() + US(50));      // pull the wire between two frames
+    }
+    uint64_t t_last = rx.last_end;
+    rx_power(false);
+    sim_run_until(t_last + MS(ms));
+    rx_power(true);
+}
+
+static void s_resume_window_length(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    dropout_of(ARM_RESUME_MS - 100);
+    sim_run_ms(2 * (uint32_t)FRAME_MS + 10);
+    BRIDGE(0, 263, 0, 737, 0, "resumed just inside the window");
+    sim_run_ms(300);
+    dropout_of(ARM_RESUME_MS + 10);
+    uint64_t t_back = sim_now();
+    sim_run_ms(1500);
+    EXPECT(!driven_between(t_back, sim_now()), "robot drove after an outage longer than %d ms",
+           ARM_RESUME_MS);
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon resumed after an outage longer than %d ms",
+           ARM_RESUME_MS);
+}
+
 // --- worst case: a receiver that holds the last sticks without any flag ------------------------
 // The firmware cannot detect this. The scenario documents it, and passes when the motors keep running.
 static void s_receiver_hold_without_flag(void) {
@@ -1068,6 +1096,7 @@ static const scenario_t scenarios[] = {
     S(s_tx_off_failsafe_flag),
 #endif
     S(s_dropout_resume),
+    S(s_resume_window_length),
     S(s_receiver_hold_without_flag),
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     S(s_watchdog),

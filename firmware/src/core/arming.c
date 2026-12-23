@@ -15,7 +15,10 @@ arm_state_t arming_update(arming_t *a, const arming_input_t *in, uint32_t now_ms
     if (!in->link_ok) {
         if (a->state == ARM_ARMED) {
             a->resume_pending = true;
-            a->lost_at_ms = now_ms;
+            a->lost_at_ms = now_ms - in->link_age_ms;
+        }
+        if ((uint32_t)(now_ms - a->lost_at_ms) >= a->resume_ms) {
+            a->resume_pending = false;  // expires here, not only on reconnect: now_ms wraps
         }
         a->state = ARM_NO_LINK;
         a->neutral_timing = false;
