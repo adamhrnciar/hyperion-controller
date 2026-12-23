@@ -266,7 +266,7 @@ limit 1 A, receiver bound and set to "No pulses" failsafe if it supports it.
 | 11.12 | Direction (see "Driving conventions" in README.md) | Right stick up: both sides drive the robot forward. Right stick right: left side forward, right side backward. Left stick (CH3) up: PWM1 pulse width rises from about 1000 to 2000 µs. Fix a wrong side by swapping its motor wires or with `MOTOR_x_REVERSED`. |
 | 11.13 | Driving at about 30 %, pull the receiver signal wire and plug it back in within about 0.5 s, stick held | Motors brake during the dropout, then drive again at once without centring the stick; log shows NO_LINK → ARMED. Repeat with the wire out for 2 s: needs neutral sticks before it drives again. |
 | 11.14 | Battery and USB connected, driving at about 30 %: disconnect the battery, wait 2 s, reconnect with the stick held | Motors stop when the battery goes. They stay off after it is back until the sticks are centred. |
-| 11.15 | PWM receiver: pull the CH2 wire about 20 times at standstill, sticks centred, and watch the wheels | Record whether they jump. With `RC_PWM_CONFIRM_US=150` they must not, apart from a short twitch after a cut of less than 150 µs. |
+| 11.15 | PWM receiver: pull the CH2 wire about 20 times at standstill, sticks centred, and watch the wheels | No jump. A cut of less than 150 µs can still give a short twitch. |
 | 11.16 | SWD probe attached, driving at about 30 %: halt the CPU | The board resets within 250 ms and the motors coast. |
 
 The goal is the shortest possible stop time. Most of it is the receiver's own failsafe delay, so

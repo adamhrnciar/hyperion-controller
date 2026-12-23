@@ -143,11 +143,11 @@ console.
 - Link loss: no valid frame for `RC_TIMEOUT_MS` (60 ms), the SBUS failsafe bit, CRSF link
   quality 0, or (PWM input) any channel without a valid pulse for 60 ms. With ELRS at a 50 Hz
   packet rate raise the timeout to about 100 ms; at 150 Hz and above 60 ms has plenty of margin.
-- SBUS frames marked "frame lost" repeat old values. By default the robot keeps driving on them
-  until the receiver raises its failsafe flag. `RC_LOST_HOLD_MS` sets a time limit.
-- PWM input: a wire that breaks during a pulse can cut it short, which reads as a wrong command for
-  up to 60 ms. `RC_PWM_CONFIRM_US=150` ignores such a pulse, but large stick movements then arrive
-  one frame (about 20 ms) later.
+- SBUS frames marked "frame lost" repeat old values. The robot keeps driving on them for at
+  most `RC_LOST_HOLD_MS` (1 s) after the last frame with new data.
+- PWM input: a wire that breaks during a pulse can cut it short, which reads as a wrong command. A
+  change of more than `RC_PWM_CONFIRM_US` (150 µs) is therefore used only when the next pulse
+  confirms it: large stick movements arrive one frame (about 20 ms) later, centring is not delayed.
 - Battery missing: with a USB host attached and VBAT below 5.5 V (`DRIVE_USB_MIN_VBAT_MV`) for
   50 ms, the robot disarms and needs neutral sticks after the battery is back. USB alone feeds
   almost 5 V to VBAT, enough for the motor drivers. Without a USB host there is no low-voltage

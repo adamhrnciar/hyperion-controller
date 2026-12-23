@@ -676,7 +676,7 @@ static void s_sbus_baud_tolerance(void) {
 }
 
 // Frames that only repeat old values (frame lost, no failsafe flag): fine for a short fade,
-// not for ever (built with RC_LOST_HOLD_MS set).
+// not for ever.
 #if RC_LOST_HOLD_MS > 0
 static void s_sbus_frame_lost(void) {
     boot_armed();
@@ -785,7 +785,7 @@ static void s_pwm_timer_wrap_dead_channel(void) {
 }
 
 // The wire breaks 1000 us into a 1500 us pulse: the pull-down ends the pulse early, and it
-// reads as a full-reverse (CH2) or full-turn (CH1) command (built with RC_PWM_CONFIRM_US set).
+// reads as a full-reverse (CH2) or full-turn (CH1) command.
 #if RC_PWM_CONFIRM_US > 0
 static void pwm_pulse_cut_short(int ch) {
     boot_armed();

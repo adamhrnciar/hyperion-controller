@@ -36,19 +36,18 @@
 #endif
 
 // SBUS receivers mark a repeated frame "frame lost" and raise the failsafe flag only later.
-// Such frames keep the robot driving on the held values. 0 = without a time limit. Otherwise
-// they count as failsafe this long after the last frame with new data: 1000 matches
-// ARM_RESUME_MS, RC_TIMEOUT_MS brakes in every short fade.
+// Such frames keep the robot driving on the held values, but count as failsafe this long after
+// the last frame with new data. RC_TIMEOUT_MS would brake in every short fade. 0 = no limit.
 #ifndef RC_LOST_HOLD_MS
-#define RC_LOST_HOLD_MS         0
+#define RC_LOST_HOLD_MS         1000
 #endif
 
 // PWM input: a wire that breaks during a pulse cuts it short, and 1500 us can read as 1000 us,
-// full reverse, until the timeout. If set, a change larger than this (in us) is used only when
+// full reverse, until the timeout. A change larger than this (in us) is therefore used only when
 // the next pulse changed the same way, so large stick movements arrive one frame (about 20 ms)
-// later. Returning to centre is never delayed. 0 = use every pulse at once; 150 is a good start.
+// later. Returning to centre is never delayed. 0 = use every pulse at once.
 #ifndef RC_PWM_CONFIRM_US
-#define RC_PWM_CONFIRM_US       0
+#define RC_PWM_CONFIRM_US       150
 #endif
 
 // Channel assignment, 0-based (0 = CH1). Defaults follow the AETR order used by

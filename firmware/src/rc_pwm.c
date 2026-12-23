@@ -29,7 +29,7 @@ static int8_t jump_dir[PWM_CHANNELS];    // direction of an unconfirmed jump, 0 
 static uint64_t jump_us[PWM_CHANNELS];
 static uint32_t errors;
 
-// Optional protection against pulses cut short by a breaking wire, see RC_PWM_CONFIRM_US.
+// Protection against pulses cut short by a breaking wire, see RC_PWM_CONFIRM_US.
 // A pulse at centre stops the channel and is never delayed.
 static bool pulse_confirmed(int ch, uint16_t w, uint64_t now64) {
     int delta = (int)w - width_us[ch];

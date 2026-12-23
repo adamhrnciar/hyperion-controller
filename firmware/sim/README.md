@@ -43,7 +43,6 @@ Each scenario runs in its own process. `make` builds one binary per mode and pro
 | `drive_sbus` | `drive` mode | the same without the watchdog key |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
 | `armswitch_crsf` | the same over CRSF | plus a switch-off during a stalled USB print |
-| `losthold_sbus`, `confirm_pwm` | `failsafe` with `RC_LOST_HOLD_MS=1000`, `RC_PWM_CONFIRM_US=150` | plus the two optional protections |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |
 
 Measured on the model with the default configuration: the bridges brake 61.2 to 61.7 ms after the
