@@ -12,7 +12,7 @@ LSM6DSV32X). The bring-up procedure is in [BRINGUP.md](BRINGUP.md).
   machine, tank mixer). 97 checks pass, built with `-Wall -Wextra -Werror -Wconversion` and
   AddressSanitizer/UBSan.
 - `sim/`: the unchanged firmware runs on a model of the board (PIO, PWM, UART, GPIO, watchdog,
-  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 170 scenario runs follow BRINGUP.md: arming,
+  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 133 scenario runs follow BRINGUP.md: arming,
   directions, failsafe timing, wire pulled, watchdog, timer wrap, every test mode. The SBUS PIO
   program decodes correctly at 0, ±1.5 and ±3 % baud error. See [sim/README.md](sim/README.md)
   for what the model covers and what it cannot prove.
