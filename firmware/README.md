@@ -9,10 +9,10 @@ LSM6DSV32X). The bring-up procedure is in [BRINGUP.md](BRINGUP.md).
   `arm-none-eabi-gcc` 16.2 or Arm GNU Toolchain 15.2.rel1, for SBUS, CRSF and PWM receiver
   input. Each image is about 35–38 KB of the 2 MB flash.
 - `test/`: host unit tests for the portable code (SBUS and CRSF parsers, arming/failsafe state
-  machine, tank mixer). 88 checks pass, built with `-Wall -Wextra -Werror -Wconversion` and
+  machine, tank mixer). 97 checks pass, built with `-Wall -Wextra -Werror -Wconversion` and
   AddressSanitizer/UBSan.
 - `sim/`: the unchanged firmware runs on a model of the board (PIO, PWM, UART, GPIO, watchdog,
-  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 77 scenarios follow BRINGUP.md: arming,
+  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 170 scenario runs follow BRINGUP.md: arming,
   directions, failsafe timing, wire pulled, watchdog, timer wrap, every test mode. The SBUS PIO
   program decodes correctly at 0, ±1.5 and ±3 % baud error. See [sim/README.md](sim/README.md)
   for what the model covers and what it cannot prove.
