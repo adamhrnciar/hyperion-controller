@@ -24,6 +24,7 @@ int sim_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int getchar_timeout_us(uint32_t timeout_us);
 bool stdio_init_all(void);
 bool stdio_usb_connected(void);
+bool tud_ready(void);           // TinyUSB: configured by a host and not suspended
 
 // --- time -------------------------------------------------------------------
 typedef uint64_t absolute_time_t;
@@ -86,6 +87,8 @@ static inline void pwm_config_set_clkdiv(pwm_config *c, float div) {
 static inline uint pwm_gpio_to_slice_num(uint gpio) { return (gpio >> 1) & 7u; }
 void pwm_init(uint slice, pwm_config *c, bool start);
 void pwm_set_gpio_level(uint gpio, uint16_t level);
+void pwm_set_both_levels(uint slice, uint16_t level_a, uint16_t level_b);
+uint16_t pwm_get_counter(uint slice);
 void pwm_set_mask_enabled(uint32_t mask);
 
 // --- adc --------------------------------------------------------------------

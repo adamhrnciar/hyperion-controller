@@ -52,9 +52,10 @@ period when it raises its failsafe flag, and the watchdog resets a hung loop aft
 
 - The models come from the datasheets and the SDK sources, not from a board. A wrong assumption
   there passes here and fails on hardware. BRINGUP.md stays the real test.
-- Not modelled: analog behaviour (ringing, brown-out, motor current, current chopping), USB,
+- Not modelled: analog behaviour (ringing, brown-out, motor current, current chopping),
   flash, clock start-up, the second core, interrupt latency and execution time (handlers take no
-  time), the one-PWM-period glitch when two compare values are written across a wrap.
+  time). USB is only a cable that is plugged in or not, a terminal that is open or not, and a time
+  for which `printf` blocks. A PWM compare write takes 0.2 µs, an assumed value.
 - `s_receiver_hold_without_flag` documents a case the firmware cannot detect: a receiver that
   keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses".
 
