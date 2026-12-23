@@ -773,6 +773,47 @@ static void s_pwm_timer_wrap_dead_channel(void) {
            ms_of(up - t_cut) / 60000.0, line ? line : "");
 }
 
+// The wire breaks 1000 us into a 1500 us pulse: the pull-down ends the pulse early, and it
+// reads as a full-reverse (CH2) or full-turn (CH1) command.
+static void pwm_pulse_cut_short(int ch) {
+    boot_armed();
+    uint64_t tick = rx.tick;
+    while (rx.tick == tick) {
+        sim_run_until(sim_now() + US(10));
+    }
+    sim_run_until(rx.tick + (ch ? US(rx.ch[0]) + US(50) : 0) + US(1000));
+    rx.cut[ch] = true;
+    sim_line(ch ? PIN_RC_TX : PIN_RC_RX, sim_now(), LINE_HIZ);
+    uint64_t t_cut = sim_now();
+    sim_run_ms(500);
+    EXPECT(!driven_between(t_cut, sim_now()), "robot moved when the CH%d wire broke during a pulse",
+           ch + 1);
+    EXPECT(!armed_now(), "still armed 500 ms after the CH%d wire broke", ch + 1);
+}
+static void s_pwm_ch1_pulse_cut_short(void) { pwm_pulse_cut_short(0); }
+static void s_pwm_ch2_pulse_cut_short(void) { pwm_pulse_cut_short(1); }
+
+// Fast stick movements, more than PWM_JUMP_US per frame, must still get through.
+static void s_pwm_fast_stick(void) {
+    boot_armed();
+    sticks(1500, 1700, 1000);
+    sim_run_ms(100);
+    uint64_t t0 = sim_now();
+    for (int i = 0; i < 50; i++) {
+        int phase = i % 8;      // 1100, 1300, ... 1900 and back
+        sticks((uint16_t)(1900 - 200 * (phase < 4 ? phase : 8 - phase)),
+               (uint16_t)(1100 + 200 * (phase < 4 ? phase : 8 - phase)), 1000);
+        sim_run_ms(20);
+    }
+    EXPECT(!both_bridges(t0, true), "failsafe during fast stick movements");
+    sticks(1500, 2000, 1000);
+    sim_run_ms(20 + 2 * (uint32_t)FRAME_MS);
+    BRIDGE(0, 1000, 0, 0, 0, "full forward");
+    sticks(1500, 1000, 1000);
+    sim_run_ms(5 + 2 * (uint32_t)FRAME_MS);
+    BRIDGE(0, 0, 1000, 0, 0, "full reverse two frames later");
+}
+
 // CH2 breaks, CH1 follows 50 ms later: the CH1 pulses must not make the old CH2 value newer.
 static void s_pwm_wires_break_in_turn(void) {
     boot_armed();
@@ -1202,6 +1243,9 @@ static const scenario_t scenarios[] = {
     S(s_pwm_ch1_wire_break),
     S(s_pwm_ch2_wire_break),
     S(s_pwm_wires_break_in_turn),
+    S(s_pwm_ch1_pulse_cut_short),
+    S(s_pwm_ch2_pulse_cut_short),
+    S(s_pwm_fast_stick),
     S(s_pwm_timer_wrap_dead_channel),
 #endif
 #if RC_CH_ARM >= 0
