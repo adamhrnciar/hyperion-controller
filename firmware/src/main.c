@@ -38,7 +38,11 @@ int main(void) {
     sense_init();
 
     bool watchdog_reset = watchdog_enable_caused_reboot();
-    watchdog_enable(WATCHDOG_MS, true);
+    // Pausing in a debug halt is only for modes that cannot drive: a halted CPU leaves the
+    // PWM running, so the motors and the weapon would keep their last command.
+    bool can_drive = HYPERION_MODE == HYPERION_MODE_DRIVE || HYPERION_MODE == HYPERION_MODE_FAILSAFE ||
+                     HYPERION_MODE == HYPERION_MODE_MOTOR || HYPERION_MODE == HYPERION_MODE_THERMAL;
+    watchdog_enable(WATCHDOG_MS, !can_drive);
 
     // Bring-up modes wait up to 2 s for a USB terminal so the banner is not lost.
     if (HYPERION_MODE != HYPERION_MODE_DRIVE) {

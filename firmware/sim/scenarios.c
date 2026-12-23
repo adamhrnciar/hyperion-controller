@@ -517,6 +517,22 @@ static void s_watchdog(void) {
 }
 #endif
 
+// --- a debugger halts the CPU while driving: the PWM keeps running, the watchdog must end it ----
+static void s_debug_halt_while_driving(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    sim_debug_halt();
+    uint64_t t_halt = sim_now();
+    sim_run_ms(2 * WATCHDOG_MS);
+    uint64_t t_stop = both_bridges(t_halt, false);
+    EXPECT(t_stop && ms_of(t_stop - t_halt) <= WATCHDOG_MS + 2.0,
+           "motors still driven %d ms after a debug halt", 2 * WATCHDOG_MS);
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses after a debug halt",
+           sim_servo(0).pulse_us);
+}
+
 // --- the 32-bit microsecond timer wraps every 71.6 minutes --------------------------------------
 static void s_timer_wrap_while_driving(void) {
     // Power up 3 s before the wrap and drive across it.
@@ -938,6 +954,7 @@ static const scenario_t scenarios[] = {
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     S(s_watchdog),
 #endif
+    S(s_debug_halt_while_driving),
     S(s_timer_wrap_while_driving),
     S(s_timer_wrap_after_link_loss),
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
