@@ -861,6 +861,29 @@ static void s_arm_switch(void) {
     sim_run_ms(1500);
     EXPECT(!driven_between(t + MS(30), sim_now()), "switch back on with the stick held drove the robot");
 }
+
+// The console blocks the control loop for 5 ms while a fast receiver sends one frame with the
+// switch off and the next one with the switch on again.
+#if RC_PROTOCOL == RC_PROTOCOL_CRSF
+static void s_arm_switch_off_during_usb_stall(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    rx.period_us = 1000;
+    sim_print_stall_us = 5000;      // PICO_STDIO_USB_STDOUT_TIMEOUT_US
+    sim_run_ms(500);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    uint64_t t = sim_now(), t_print;
+    while ((t_print = sim_log_find("VBAT", t, NULL)) == 0) {
+        sim_run_until(sim_now() + US(100));
+    }
+    rx.ch[RC_CH_ARM] = 1000;
+    sim_run_ms(1);                  // one frame
+    rx.ch[RC_CH_ARM] = 2000;
+    EXPECT(ms_of(sim_now() - t_print) < 2.5, "test missed the stalled print");
+    sim_run_ms(300);
+    EXPECT(!driven_between(t_print + MS(10), sim_now()), "switch-off during a stalled print was lost");
+}
+#endif
 #endif
 #endif // IS_DRIVE
 
@@ -1255,6 +1278,9 @@ static const scenario_t scenarios[] = {
 #endif
 #if RC_CH_ARM >= 0
     S(s_arm_switch),
+#if RC_PROTOCOL == RC_PROTOCOL_CRSF
+    S(s_arm_switch_off_during_usb_stall),
+#endif
 #endif
 #endif
 #if HYPERION_MODE == HYPERION_MODE_RC

@@ -22,6 +22,13 @@ const char *rc_input_protocol_name(void);
 bool rc_input_latest(rc_frame_t *out, uint32_t *age_ms);
 void rc_input_stats(rc_stats_t *out);
 
+// A configured arm switch that the receiver does not send counts as off.
+bool rc_arm_switch_on(const rc_frame_t *f);
+
+// True if any frame since the last call had the arm switch off, also one that a newer frame has
+// replaced (USB output can hold up the control loop for longer than a frame period).
+bool rc_input_take_arm_off(void);
+
 // Backend interface.
 void rc_input_publish(const rc_frame_t *f);
 // For inputs that build a frame from parts: t_us is the time of its oldest part. Not counted.

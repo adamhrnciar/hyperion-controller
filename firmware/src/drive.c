@@ -18,16 +18,6 @@
 
 #define LOOP_PERIOD_US 1000
 
-// A configured arm switch that the receiver does not send counts as off.
-static bool arm_switch_on(const rc_frame_t *f) {
-#if RC_CH_ARM < 0
-    (void)f;
-    return true;
-#else
-    return RC_CH_ARM < f->count && f->us[RC_CH_ARM] >= RC_ARM_THRESHOLD_US;
-#endif
-}
-
 // PWM input carries only CH1/CH2; the other channels are filler, never sent to the weapon.
 static bool weapon_present(const rc_frame_t *f) {
     return RC_CH_WEAPON < f->count;
@@ -66,6 +56,7 @@ void drive_run(bool verbose) {
 
         rc_frame_t f;
         uint32_t age_ms;
+        bool arm_off_seen = rc_input_take_arm_off();
         bool have = rc_input_latest(&f, &age_ms);
         bool link_ok = have && !f.failsafe && age_ms <= RC_TIMEOUT_MS;
         if (link_ok) {
@@ -86,8 +77,8 @@ void drive_run(bool verbose) {
         arming_input_t in = {
             .link_ok = link_ok,
             .sticks_neutral = thr == 0 && steer == 0 && weapon_low(&f),
-            .arm_switch = link_ok && arm_switch_on(&f),
-            .disarm = no_battery,
+            .arm_switch = link_ok && rc_arm_switch_on(&f),
+            .disarm = no_battery || arm_off_seen,
             .link_age_ms = now - last_good_frame_ms,
         };
         arming_update(&arm, &in, now);

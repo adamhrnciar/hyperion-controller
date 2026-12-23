@@ -15,6 +15,7 @@ static uint64_t fresh_us;       // last frame without the frame-lost flag
 static bool have_fresh;
 static uint32_t frames;
 static uint32_t errors;
+static bool arm_off_seen;
 
 void rc_input_init(void) {
     switch (RC_PROTOCOL) {
@@ -33,6 +34,23 @@ const char *rc_input_protocol_name(void) {
     return "?";
 }
 
+bool rc_arm_switch_on(const rc_frame_t *f) {
+#if RC_CH_ARM < 0
+    (void)f;
+    return true;
+#else
+    return RC_CH_ARM < f->count && f->us[RC_CH_ARM] >= RC_ARM_THRESHOLD_US;
+#endif
+}
+
+bool rc_input_take_arm_off(void) {
+    uint32_t irq = save_and_disable_interrupts();
+    bool seen = arm_off_seen;
+    arm_off_seen = false;
+    restore_interrupts(irq);
+    return seen;
+}
+
 // These are called from interrupt context.
 void rc_input_update(const rc_frame_t *f, uint64_t t_us) {
     latest = *f;
@@ -41,6 +59,9 @@ void rc_input_update(const rc_frame_t *f, uint64_t t_us) {
     if (!f->frame_lost) {
         fresh_us = latest_us;
         have_fresh = true;
+    }
+    if (!f->failsafe && !rc_arm_switch_on(f)) {
+        arm_off_seen = true;
     }
 }
 

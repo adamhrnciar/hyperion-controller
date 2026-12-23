@@ -7,7 +7,7 @@
 //   - a link that drops while ARMED and comes back within resume_ms of its last good frame
 //     re-arms at once, so a short dropout in a match costs only the dropout itself (the
 //     motors brake meanwhile)
-//   - `disarm` (battery missing) acts like the arm switch: motors off, no resume
+//   - `disarm` (battery missing, switch seen off between two updates) acts like the arm switch: motors off, no resume
 //   - every other way out of NO_LINK or SWITCH_OFF goes through ARM_WAIT_NEUTRAL: sticks
 //     must be neutral for hold_ms before ARM_ARMED. Power-up, a transmitter switched off
 //     and on again, or a long dropout with the stick held does not make the robot jump.
