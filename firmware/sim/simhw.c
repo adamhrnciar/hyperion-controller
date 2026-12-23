@@ -19,6 +19,7 @@
 #define NPINS       30
 #define NSLICES     12
 #define COST_TIME   30u     // ticks one timer read takes (0.2 us)
+#define COST_PWM    30u     // ticks one compare write takes, code around it included
 
 // --- core state -----------------------------------------------------------------
 static uint64_t now_tk;
@@ -29,6 +30,8 @@ static ucontext_t main_ctx, fw_ctx;
 static void (*fw_entry)(void);
 static int faults;
 bool sim_echo;
+bool sim_usb_host = true, sim_usb_terminal = true;
+uint32_t sim_print_stall_us;
 
 uint32_t sim_vbat_mv = 7400;
 uint32_t sim_motor_ma[2];
@@ -91,6 +94,9 @@ int sim_printf(const char *fmt, ...) {
         logn++;
         partial_n = 0;
     }
+    if (sim_print_stall_us) {
+        advance(now_tk + US(sim_print_stall_us));
+    }
     return n;
 }
 
@@ -120,7 +126,7 @@ void sim_key(int c) {
 }
 
 int getchar_timeout_us(uint32_t timeout_us) {
-    if (key_head == key_tail) {
+    if (key_head == key_tail || !stdio_usb_connected()) {
         if (timeout_us) {
             advance(now_tk + US(timeout_us));
         }
@@ -132,7 +138,8 @@ int getchar_timeout_us(uint32_t timeout_us) {
 }
 
 bool stdio_init_all(void) { return true; }
-bool stdio_usb_connected(void) { return true; }
+bool tud_ready(void) { return sim_usb_host; }
+bool stdio_usb_connected(void) { return sim_usb_host && sim_usb_terminal; }
 
 // --- pads and external lines ----------------------------------------------------------
 typedef struct {
@@ -329,9 +336,8 @@ void pwm_init(uint slice, pwm_config *c, bool start) {
     trace_mark_all();
 }
 
-void pwm_set_gpio_level(uint gpio, uint16_t level) {
-    slice_t *s = &sl[pwm_gpio_to_slice_num(gpio)];
-    int ch = gpio & 1;
+static void write_cc(uint slice, uint ch, uint16_t level) {
+    slice_t *s = &sl[slice];
     if (now_tk >= s->pend_from[ch]) {
         s->cc[ch] = s->pend[ch];
     }
@@ -344,7 +350,25 @@ void pwm_set_gpio_level(uint gpio, uint16_t level) {
     if (!s->en) {
         s->cc[ch] = level;
     }
-    pad_changed(gpio);
+    pad_changed(slice * 2 + ch);    // every PWM pad of this board is below GPIO16
+}
+
+// Writes take time, so a wrap can fall between two of them.
+void pwm_set_gpio_level(uint gpio, uint16_t level) {
+    advance(now_tk + COST_PWM);
+    write_cc(pwm_gpio_to_slice_num(gpio), gpio & 1, level);
+}
+
+void pwm_set_both_levels(uint slice, uint16_t level_a, uint16_t level_b) {
+    advance(now_tk + COST_PWM);
+    write_cc(slice, 0, level_a);
+    write_cc(slice, 1, level_b);
+}
+
+uint16_t pwm_get_counter(uint slice) {
+    advance(now_tk + 5);
+    const slice_t *s = &sl[slice];
+    return s->en ? (uint16_t)(((now_tk - s->t0) * 16 / s->div) % (s->top + 1)) : 0;
 }
 
 void pwm_set_mask_enabled(uint32_t mask) {
@@ -458,9 +482,20 @@ static void trace_mark_all(void) {
     }
 }
 
+// Time at which every compare value written so far for motor m is in effect.
+static uint64_t motor_settled(int m) {
+    uint64_t t = 0;
+    for (int i = 0; i < 2; i++) {
+        uint pin = motor_pins[m][i];
+        uint64_t p = sl[pwm_gpio_to_slice_num(pin)].pend_from[pin & 1];
+        t = p > t ? p : t;
+    }
+    return t;
+}
+
 static void trace_flush(void) {
     for (int m = 0; m < 2; m++) {
-        if (!motor_dirty[m]) {
+        if (!motor_dirty[m] || now_tk < motor_settled(m)) {
             continue;
         }
         motor_dirty[m] = false;
@@ -1094,11 +1129,11 @@ void restore_interrupts(uint32_t status) {
 }
 
 // --- watchdog -----------------------------------------------------------------------------
-static bool wd_on;
+static bool wd_on, wd_pause;
 static uint64_t wd_period, wd_deadline, wd_fired;
 
 void watchdog_enable(uint32_t delay_ms, bool pause_on_debug) {
-    (void)pause_on_debug;
+    wd_pause = pause_on_debug;
     wd_on = true;
     wd_period = MS(delay_ms);
     wd_deadline = now_tk + wd_period;
@@ -1107,6 +1142,13 @@ void watchdog_enable(uint32_t delay_ms, bool pause_on_debug) {
 void watchdog_update(void) { wd_deadline = now_tk + wd_period; }
 bool watchdog_enable_caused_reboot(void) { return false; }
 uint64_t sim_watchdog_fired_at(void) { return wd_fired; }
+
+void sim_debug_halt(void) {
+    halted = true;
+    if (wd_pause) {
+        wd_on = false;
+    }
+}
 
 // --- scheduler ------------------------------------------------------------------------------
 typedef struct {
@@ -1144,6 +1186,13 @@ static uint64_t next_due(void) {
     }
     if (wd_on && wd_deadline < t) {
         t = wd_deadline;
+    }
+    for (int m = 0; m < 2; m++) {
+        // Stop at the wrap that applies new compare values, so the trace sees every period.
+        uint64_t w = motor_settled(m);
+        if (motor_dirty[m] && w > now_tk && w < t) {
+            t = w;
+        }
     }
     return t;
 }

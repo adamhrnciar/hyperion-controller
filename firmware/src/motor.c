@@ -7,6 +7,10 @@
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
+#include "hardware/sync.h"
+
+// Do not start writing a compare pair this close to a wrap (counts, 2 us at 150 MHz).
+#define WRAP_GUARD 300u
 
 typedef struct {
     uint in1;
@@ -23,9 +27,26 @@ static uint16_t pwm_top;
 static volatile bool armed;
 
 // level 0 = always low, pwm_top + 1 = always high.
-static void set_levels(motor_id_t m, uint32_t in1, uint32_t in2) {
-    pwm_set_gpio_level(motors[m].in1, (uint16_t)in1);
-    pwm_set_gpio_level(motors[m].in2, (uint16_t)in2);
+// Both inputs must change at the same wrap. With one new and one old value, brake -> coast
+// would drive the motor at full power for one PWM period. In RAM, so that a flash cache miss
+// cannot come between the writes.
+static void __not_in_flash_func(set_levels)(motor_id_t m, uint32_t in1, uint32_t in2) {
+    uint pin1 = motors[m].in1, pin2 = motors[m].in2;
+    uint slice = pwm_gpio_to_slice_num(pin1);
+    if (slice == pwm_gpio_to_slice_num(pin2)) {
+        // Motor B: one slice, one register write.
+        bool in1_is_a = (pin1 & 1u) == 0;
+        pwm_set_both_levels(slice, (uint16_t)(in1_is_a ? in1 : in2), (uint16_t)(in1_is_a ? in2 : in1));
+        return;
+    }
+    // Motor A: two slices that count in phase. Write both well before the next wrap.
+    uint32_t irq = save_and_disable_interrupts();
+    while ((uint32_t)pwm_top - pwm_get_counter(slice) < WRAP_GUARD) {
+        tight_loop_contents();
+    }
+    pwm_set_gpio_level(pin1, (uint16_t)in1);
+    pwm_set_gpio_level(pin2, (uint16_t)in2);
+    restore_interrupts(irq);
 }
 
 void motor_init(void) {

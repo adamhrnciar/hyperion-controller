@@ -14,18 +14,9 @@
 
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
+#include "tusb.h"
 
 #define LOOP_PERIOD_US 1000
-
-// A configured arm switch that the receiver does not send counts as off.
-static bool arm_switch_on(const rc_frame_t *f) {
-#if RC_CH_ARM < 0
-    (void)f;
-    return true;
-#else
-    return RC_CH_ARM < f->count && f->us[RC_CH_ARM] >= RC_ARM_THRESHOLD_US;
-#endif
-}
 
 // PWM input carries only CH1/CH2; the other channels are filler, never sent to the weapon.
 static bool weapon_present(const rc_frame_t *f) {
@@ -36,6 +27,15 @@ static bool weapon_low(const rc_frame_t *f) {
     return !weapon_present(f) || f->us[RC_CH_WEAPON] <= RC_WEAPON_ARM_MAX_US;
 }
 
+// Running from USB with the battery removed (see DRIVE_USB_MIN_VBAT_MV).
+static bool battery_missing(uint32_t now_ms) {
+    static uint32_t last_ok_ms;
+    if (!tud_ready() || sense_vbat_mv() >= DRIVE_USB_MIN_VBAT_MV) {
+        last_ok_ms = now_ms;
+    }
+    return now_ms - last_ok_ms >= DRIVE_SUPPLY_LOST_MS;
+}
+
 void drive_run(bool verbose) {
     arming_t arm;
     arming_init(&arm, ARM_NEUTRAL_HOLD_MS, ARM_RESUME_MS);
@@ -43,6 +43,8 @@ void drive_run(bool verbose) {
     uint32_t last_status_ms = 0;
     uint32_t last_good_frame_ms = 0;
     bool link_was_ok = false;
+    bool no_battery_was = false;
+    bool weapon_unlocked = false;   // weapon stick seen low since the last (re-)arming
 
     rc_input_init();
     printf("drive: receiver %s, timeout %d ms, neutral hold %d ms, resume window %d ms\n",
@@ -55,9 +57,10 @@ void drive_run(bool verbose) {
 
         rc_frame_t f;
         uint32_t age_ms;
+        bool arm_off_seen = rc_input_take_arm_off();
         bool have = rc_input_latest(&f, &age_ms);
         bool link_ok = have && !f.failsafe && age_ms <= RC_TIMEOUT_MS;
-        if (link_ok) {
+        if (link_ok && !(RC_LOST_HOLD_MS > 0 && f.frame_lost)) {
             last_good_frame_ms = now - age_ms;
         }
 
@@ -66,10 +69,18 @@ void drive_run(bool verbose) {
             thr = mixer_us_to_cmd(f.us[RC_CH_THROTTLE], RC_DEADBAND_US);
             steer = mixer_us_to_cmd(f.us[RC_CH_STEER], RC_DEADBAND_US);
         }
+        bool no_battery = battery_missing(now);
+        if (no_battery != no_battery_was) {
+            printf("%10lu ms  battery %s\n", (unsigned long)now,
+                   no_battery ? "missing (USB power only), motors off" : "back, centre the sticks to arm");
+            no_battery_was = no_battery;
+        }
         arming_input_t in = {
             .link_ok = link_ok,
             .sticks_neutral = thr == 0 && steer == 0 && weapon_low(&f),
-            .arm_switch = link_ok && arm_switch_on(&f),
+            .arm_switch = link_ok && rc_arm_switch_on(&f),
+            .disarm = no_battery || arm_off_seen,
+            .link_age_ms = now - last_good_frame_ms,
         };
         arming_update(&arm, &in, now);
         motor_arm(arming_motors_enabled(&arm));
@@ -79,8 +90,13 @@ void drive_run(bool verbose) {
             mixer_tank(thr, steer, &left, &right);
             motor_set(MOTOR_LEFT == 0 ? MOTOR_A : MOTOR_B, left);
             motor_set(MOTOR_LEFT == 0 ? MOTOR_B : MOTOR_A, right);
-            servo_out_set_us(0, weapon_present(&f) ? f.us[RC_CH_WEAPON] : SERVO_FAILSAFE_US);
+            // After a short dropout the robot drives on at once, but the weapon must not
+            // spin up by itself.
+            weapon_unlocked = weapon_unlocked || weapon_low(&f);
+            servo_out_set_us(0, weapon_unlocked && weapon_present(&f) ? f.us[RC_CH_WEAPON]
+                                                                      : SERVO_FAILSAFE_US);
         } else {
+            weapon_unlocked = false;
             servo_out_off_all();    // motors already braking via motor_arm(false)
         }
 

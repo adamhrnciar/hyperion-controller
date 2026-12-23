@@ -11,8 +11,11 @@ static rc_frame_t latest;
 // must not look fresh again.
 static uint64_t latest_us;
 static bool have_frame;
+static uint64_t fresh_us;       // last frame without the frame-lost flag
+static bool have_fresh;
 static uint32_t frames;
 static uint32_t errors;
+static bool arm_off_seen;
 
 void rc_input_init(void) {
     switch (RC_PROTOCOL) {
@@ -31,12 +34,48 @@ const char *rc_input_protocol_name(void) {
     return "?";
 }
 
-// Called from interrupt context.
-void rc_input_publish(const rc_frame_t *f) {
+bool rc_arm_switch_on(const rc_frame_t *f) {
+#if RC_CH_ARM < 0
+    (void)f;
+    return true;
+#else
+    return RC_CH_ARM < f->count && f->us[RC_CH_ARM] >= RC_ARM_THRESHOLD_US;
+#endif
+}
+
+bool rc_input_take_arm_off(void) {
+    uint32_t irq = save_and_disable_interrupts();
+    bool seen = arm_off_seen;
+    arm_off_seen = false;
+    restore_interrupts(irq);
+    return seen;
+}
+
+// These are called from interrupt context.
+void rc_input_update(const rc_frame_t *f, uint64_t t_us) {
     latest = *f;
-    latest_us = time_us_64();
+    latest_us = t_us;
     have_frame = true;
+    if (!f->frame_lost) {
+        fresh_us = latest_us;
+        have_fresh = true;
+    }
+    if (!f->failsafe && !rc_arm_switch_on(f)) {
+        arm_off_seen = true;
+    }
+}
+
+void rc_input_count_frame(void) {
     frames++;
+}
+
+void rc_input_link_lost(void) {
+    latest.failsafe = true;
+}
+
+void rc_input_publish(const rc_frame_t *f) {
+    rc_input_update(f, time_us_64());
+    rc_input_count_frame();
 }
 
 void rc_input_count_errors(uint32_t errors_total) {
@@ -48,9 +87,15 @@ bool rc_input_latest(rc_frame_t *out, uint32_t *age_ms) {
     bool have = have_frame;
     *out = latest;
     uint64_t t = latest_us;
+    bool held_only = !have_fresh;
+    uint64_t t_fresh = fresh_us;
     restore_interrupts(irq);
 
-    uint64_t age = (time_us_64() - t) / 1000u;
+    uint64_t now = time_us_64();
+    if (RC_LOST_HOLD_MS > 0 && out->frame_lost && (held_only || now - t_fresh > RC_LOST_HOLD_MS * 1000u)) {
+        out->failsafe = true;
+    }
+    uint64_t age = (now - t) / 1000u;
     *age_ms = !have || age > UINT32_MAX ? UINT32_MAX : (uint32_t)age;
     return have;
 }

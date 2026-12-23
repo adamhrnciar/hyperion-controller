@@ -13,7 +13,7 @@ typedef struct {
     uint16_t us[RC_MAX_CHANNELS];   // pulse-width equivalent, 1000..2000 nominal
     uint8_t count;                  // valid channels
     bool failsafe;                  // receiver reports failsafe (SBUS flag, CRSF LQ = 0)
-    bool frame_lost;                // SBUS frame-lost flag, informational only
+    bool frame_lost;                // SBUS frame-lost flag: held values, see RC_LOST_HOLD_MS
 } rc_frame_t;
 
 // Unpack n little-endian 11-bit values (SBUS and CRSF channel packing).

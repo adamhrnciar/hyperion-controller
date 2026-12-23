@@ -35,6 +35,21 @@
 #define RC_TIMEOUT_MS           60
 #endif
 
+// SBUS receivers mark a repeated frame "frame lost" and raise the failsafe flag only later.
+// Such frames keep the robot driving on the held values, but count as failsafe this long after
+// the last frame with new data. RC_TIMEOUT_MS would brake in every short fade. 0 = no limit.
+#ifndef RC_LOST_HOLD_MS
+#define RC_LOST_HOLD_MS         1000
+#endif
+
+// PWM input: a wire that breaks during a pulse cuts it short, and 1500 us can read as 1000 us,
+// full reverse, until the timeout. A change larger than this (in us) is therefore used only when
+// the next pulse changed the same way, so large stick movements arrive one frame (about 20 ms)
+// later. Returning to centre is never delayed. 0 = use every pulse at once.
+#ifndef RC_PWM_CONFIRM_US
+#define RC_PWM_CONFIRM_US       150
+#endif
+
 // Channel assignment, 0-based (0 = CH1). Defaults follow the AETR order used by
 // EdgeTX/OpenTX, FrSky, FlySky and ELRS on a Mode 2 transmitter: the right stick
 // drives (CH1 left/right, CH2 up/down), the left stick's throttle axis (CH3, not
@@ -113,6 +128,19 @@
 // Which driver is the left side of the robot (0 = motor A / U2, 1 = motor B / U3).
 #ifndef MOTOR_LEFT
 #define MOTOR_LEFT              0
+#endif
+
+// --- Supply ----------------------------------------------------------------------
+// USB alone puts 4.95-5.00 V on VBAT (measured on board 1), enough for the DRV8231A. With a
+// USB host attached, VBAT below this for DRIVE_SUPPLY_LOST_MS means that the battery is
+// missing: disarm, and need neutral sticks after it is back. Without a USB host the supply is
+// not checked, because a sagging pack must not stop the robot in a match. A power bank or a
+// charger on the USB pads is therefore not detected.
+#ifndef DRIVE_USB_MIN_VBAT_MV
+#define DRIVE_USB_MIN_VBAT_MV   5500
+#endif
+#ifndef DRIVE_SUPPLY_LOST_MS
+#define DRIVE_SUPPLY_LOST_MS    50
 #endif
 
 // --- PWM output pads -------------------------------------------------------------
