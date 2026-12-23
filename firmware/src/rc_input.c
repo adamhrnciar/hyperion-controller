@@ -48,6 +48,10 @@ void rc_input_count_frame(void) {
     frames++;
 }
 
+void rc_input_link_lost(void) {
+    latest.failsafe = true;
+}
+
 void rc_input_publish(const rc_frame_t *f) {
     rc_input_update(f, time_us_64());
     rc_input_count_frame();

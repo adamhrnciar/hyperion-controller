@@ -426,7 +426,12 @@ static void s_tx_off_no_pulses(void) {
     EXPECT(t_stop != 0, "motors never stopped");
     EXPECT(dt <= RC_TIMEOUT_MS + 2.1, "stop took %.2f ms after the last frame, limit %d ms", dt,
            RC_TIMEOUT_MS + 2);
-    EXPECT(dt >= RC_TIMEOUT_MS, "stopped %.2f ms after the last frame, before the timeout", dt);
+    if (RC_PROTOCOL == RC_PROTOCOL_CRSF) {
+        // The link statistics report link quality 0 one frame period later.
+        EXPECT(dt <= FRAME_MS + 2.0, "stop took %.2f ms, link quality 0 was ignored", dt);
+    } else {
+        EXPECT(dt >= RC_TIMEOUT_MS, "stopped %.2f ms after the last frame, before the timeout", dt);
+    }
     EXPECT(!driven_between(t_stop, sim_now()), "motor driven again after failsafe");
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     EXPECT(sim_log_find("ARMED        -> NO_LINK", t_off, NULL), "transition not logged");

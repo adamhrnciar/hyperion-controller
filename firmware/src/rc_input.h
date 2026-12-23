@@ -27,6 +27,7 @@ void rc_input_publish(const rc_frame_t *f);
 // For inputs that build a frame from parts: t_us is the time of its oldest part. Not counted.
 void rc_input_update(const rc_frame_t *f, uint64_t t_us);
 void rc_input_count_frame(void);
+void rc_input_link_lost(void);      // the receiver reports a lost link: the newest frame is void
 void rc_input_count_errors(uint32_t errors_total);
 
 void sbus_rx_init(void);
