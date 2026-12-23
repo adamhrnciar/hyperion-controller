@@ -17,7 +17,7 @@ arm_state_t arming_update(arming_t *a, const arming_input_t *in, uint32_t now_ms
             a->resume_pending = true;
             a->lost_at_ms = now_ms - in->link_age_ms;
         }
-        if ((uint32_t)(now_ms - a->lost_at_ms) >= a->resume_ms) {
+        if (in->disarm || (uint32_t)(now_ms - a->lost_at_ms) >= a->resume_ms) {
             a->resume_pending = false;  // expires here, not only on reconnect: now_ms wraps
         }
         a->state = ARM_NO_LINK;
@@ -26,6 +26,12 @@ arm_state_t arming_update(arming_t *a, const arming_input_t *in, uint32_t now_ms
     }
     if (!in->arm_switch) {
         a->state = ARM_SWITCH_OFF;
+        a->neutral_timing = false;
+        a->resume_pending = false;
+        return a->state;
+    }
+    if (in->disarm) {
+        a->state = ARM_WAIT_NEUTRAL;
         a->neutral_timing = false;
         a->resume_pending = false;
         return a->state;

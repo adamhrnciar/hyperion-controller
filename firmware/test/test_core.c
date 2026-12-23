@@ -383,6 +383,25 @@ static void test_arming_resume(void) {
     in.arm_switch = true;
     CHECK(arming_update(&a, &in, 17200) == ARM_WAIT_NEUTRAL);
 
+    // Battery missing: stops at once, no resume, never arms while it lasts, then needs neutral.
+    arm_now(&a, &in, 18000);
+    CHECK(a.state == ARM_ARMED);
+    in.disarm = true;
+    CHECK(arming_update(&a, &in, 19000) == ARM_WAIT_NEUTRAL);
+    CHECK(arming_update(&a, &in, 20000) == ARM_WAIT_NEUTRAL);
+    in.disarm = false;
+    CHECK(arming_update(&a, &in, 20100) == ARM_WAIT_NEUTRAL);
+    CHECK(arming_update(&a, &in, 20600) == ARM_ARMED);
+    // ... also when it happens during a dropout.
+    in.sticks_neutral = false;
+    in.link_ok = false;
+    arming_update(&a, &in, 21000);
+    in.disarm = true;
+    arming_update(&a, &in, 21100);
+    in.disarm = false;
+    in.link_ok = true;
+    CHECK(arming_update(&a, &in, 21200) == ARM_WAIT_NEUTRAL);
+
     // Resume window across millis() wrap-around.
     arm_now(&a, &in, 0xFFFFF000u);
     CHECK(a.state == ARM_ARMED);

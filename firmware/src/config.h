@@ -115,6 +115,19 @@
 #define MOTOR_LEFT              0
 #endif
 
+// --- Supply ----------------------------------------------------------------------
+// USB alone puts 4.95-5.00 V on VBAT (measured on board 1), enough for the DRV8231A. With a
+// USB host attached, VBAT below this for DRIVE_SUPPLY_LOST_MS means that the battery is
+// missing: disarm, and need neutral sticks after it is back. Without a USB host the supply is
+// not checked, because a sagging pack must not stop the robot in a match. A power bank or a
+// charger on the USB pads is therefore not detected.
+#ifndef DRIVE_USB_MIN_VBAT_MV
+#define DRIVE_USB_MIN_VBAT_MV   5500
+#endif
+#ifndef DRIVE_SUPPLY_LOST_MS
+#define DRIVE_SUPPLY_LOST_MS    50
+#endif
+
 // --- PWM output pads -------------------------------------------------------------
 // Pulse width sent while disarmed or in failsafe. 0 = no pulses (most ESCs disarm).
 #ifndef SERVO_FAILSAFE_US

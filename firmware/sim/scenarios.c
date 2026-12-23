@@ -514,6 +514,48 @@ static void s_resume_window_length(void) {
            ARM_RESUME_MS);
 }
 
+// --- battery pulled and put back while USB keeps the controller and the receiver alive -----------
+#define VBAT_FROM_USB_MV 4950   // measured on board 1
+
+static void s_battery_removed_on_usb(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    uint64_t t = sim_now();
+    sim_run_ms(1000);
+    uint64_t t_stop = both_bridges(t, true);
+    EXPECT(t_stop && ms_of(t_stop - t) <= DRIVE_SUPPLY_LOST_MS + 5.0,
+           "still driving 1 s after the battery was removed");
+    sim_vbat_mv = 7400;
+    sim_run_ms(2000);
+    EXPECT(!driven_between(t + MS(DRIVE_SUPPLY_LOST_MS + 5), sim_now()),
+           "robot drove when the battery came back with the stick held");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon runs after the battery came back");
+    sticks(1500, 1500, 1000);
+    sim_run_ms(700);
+    EXPECT(armed_now(), "did not re-arm after the sticks were centred");
+}
+
+static void s_no_arming_on_usb_power(void) {
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    start(true);
+    sim_run_ms(2000);
+    EXPECT(!armed_now(), "armed on USB power without a battery");
+}
+
+// Without USB a low battery must not stop the robot: there is no cut-off by design.
+static void s_low_battery_without_usb(void) {
+    boot_armed();
+    sim_usb_host = false;
+    sticks(1500, 1650, 1000);
+    sim_run_ms(200);
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    sim_run_ms(1000);
+    BRIDGE(0, 263, 0, 737, 0, "low battery in a match");
+}
+
 // --- worst case: a receiver that holds the last sticks without any flag ------------------------
 // The firmware cannot detect this. The scenario documents it, and passes when the motors keep running.
 static void s_receiver_hold_without_flag(void) {
@@ -1097,6 +1139,9 @@ static const scenario_t scenarios[] = {
 #endif
     S(s_dropout_resume),
     S(s_resume_window_length),
+    S(s_battery_removed_on_usb),
+    S(s_no_arming_on_usb_power),
+    S(s_low_battery_without_usb),
     S(s_receiver_hold_without_flag),
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     S(s_watchdog),

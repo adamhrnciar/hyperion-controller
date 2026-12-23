@@ -14,6 +14,7 @@
 
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
+#include "tusb.h"
 
 #define LOOP_PERIOD_US 1000
 
@@ -36,6 +37,15 @@ static bool weapon_low(const rc_frame_t *f) {
     return !weapon_present(f) || f->us[RC_CH_WEAPON] <= RC_WEAPON_ARM_MAX_US;
 }
 
+// Running from USB with the battery removed (see DRIVE_USB_MIN_VBAT_MV).
+static bool battery_missing(uint32_t now_ms) {
+    static uint32_t last_ok_ms;
+    if (!tud_ready() || sense_vbat_mv() >= DRIVE_USB_MIN_VBAT_MV) {
+        last_ok_ms = now_ms;
+    }
+    return now_ms - last_ok_ms >= DRIVE_SUPPLY_LOST_MS;
+}
+
 void drive_run(bool verbose) {
     arming_t arm;
     arming_init(&arm, ARM_NEUTRAL_HOLD_MS, ARM_RESUME_MS);
@@ -43,6 +53,7 @@ void drive_run(bool verbose) {
     uint32_t last_status_ms = 0;
     uint32_t last_good_frame_ms = 0;
     bool link_was_ok = false;
+    bool no_battery_was = false;
 
     rc_input_init();
     printf("drive: receiver %s, timeout %d ms, neutral hold %d ms, resume window %d ms\n",
@@ -66,10 +77,17 @@ void drive_run(bool verbose) {
             thr = mixer_us_to_cmd(f.us[RC_CH_THROTTLE], RC_DEADBAND_US);
             steer = mixer_us_to_cmd(f.us[RC_CH_STEER], RC_DEADBAND_US);
         }
+        bool no_battery = battery_missing(now);
+        if (no_battery != no_battery_was) {
+            printf("%10lu ms  battery %s\n", (unsigned long)now,
+                   no_battery ? "missing (USB power only), motors off" : "back, centre the sticks to arm");
+            no_battery_was = no_battery;
+        }
         arming_input_t in = {
             .link_ok = link_ok,
             .sticks_neutral = thr == 0 && steer == 0 && weapon_low(&f),
             .arm_switch = link_ok && arm_switch_on(&f),
+            .disarm = no_battery,
             .link_age_ms = now - last_good_frame_ms,
         };
         arming_update(&arm, &in, now);
