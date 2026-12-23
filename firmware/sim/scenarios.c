@@ -20,6 +20,7 @@
 #undef main
 
 #include "../src/config.h"
+#include "../src/motor.h"
 #include "../src/pins.h"
 
 int firmware_main(void);
@@ -878,6 +879,45 @@ static void s_motor_mode(void) {
     BRIDGE(1, MOTOR_TEST_MAX_PERMILLE, 0, 1000 - MOTOR_TEST_MAX_PERMILLE, 0, "B at the duty limit");
 }
 
+// Brake <-> coast with the write at every phase of the PWM period: IN1 and IN2 must change
+// together, one old and one new value would be a full-power pulse.
+static void fw_brake_coast_sweep(void) {
+    motor_init();
+    motor_arm(true);
+    for (int m = 0; m < MOTOR_COUNT; m++) {
+        for (int i = 0; i < 400; i++) {     // 400 x 20 ticks cover the 7500 tick period
+            motor_brake((motor_id_t)m);
+            sim_set_quantum(US(100));
+            tight_loop_contents();
+            motor_coast((motor_id_t)m);
+            tight_loop_contents();
+            sim_set_quantum(20);
+            tight_loop_contents();
+        }
+    }
+    sim_set_quantum(US(1));
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
+static void s_motor_paired_compare_writes(void) {
+    sim_boot(fw_brake_coast_sweep);
+    sim_run_ms(250);
+    const bridge_ev_t *ev;
+    size_t n = sim_bridge_trace(&ev);
+    int pulses[2] = {0}, brakes[2] = {0};
+    for (size_t i = 0; i < n; i++) {
+        pulses[ev[i].motor] += ev[i].b.fwd || ev[i].b.rev;
+        brakes[ev[i].motor] += ev[i].b.brake == 1000;
+    }
+    for (int m = 0; m < 2; m++) {
+        EXPECT(brakes[m] >= 400, "motor %c: only %d brake phases seen", 'A' + m, brakes[m]);
+        EXPECT(pulses[m] == 0, "motor %c: %d drive pulses while switching brake and coast", 'A' + m,
+               pulses[m]);
+    }
+}
+
 // The stop key travels over USB: without a terminal the motor must not keep running.
 static void motor_mode_usb_loss(bool *signal) {
     sim_boot(fw);
@@ -1064,6 +1104,7 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_MOTOR
     S(s_motor_mode),
+    S(s_motor_paired_compare_writes),
     S(s_motor_usb_unplugged),
     S(s_motor_terminal_closed),
 #endif
