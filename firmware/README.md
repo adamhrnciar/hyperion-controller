@@ -135,13 +135,24 @@ console.
   deadband and the weapon channel at or below 1100 µs (`RC_WEAPON_ARM_MAX_US`) for 500 ms, and
   the arm switch on if `RC_CH_ARM` is set. A lost link, a receiver failsafe flag or the arm
   switch going off disarms at once.
-- Match dropouts: if the link drops while armed and comes back within `ARM_RESUME_MS` (1 s), the
+- Match dropouts: if the link drops while armed and comes back within `ARM_RESUME_MS` (1 s) of the
+  last good frame, the
   robot re-arms at once and follows the sticks again; it only brakes for the dropout itself.
   After a longer outage (transmitter switched off and on), after power-up, or after the arm switch
   was off, the sticks must be neutral for 500 ms first, so the robot cannot jump.
 - Link loss: no valid frame for `RC_TIMEOUT_MS` (60 ms), the SBUS failsafe bit, CRSF link
   quality 0, or (PWM input) any channel without a valid pulse for 60 ms. With ELRS at a 50 Hz
   packet rate raise the timeout to about 100 ms; at 150 Hz and above 60 ms has plenty of margin.
+- SBUS frames marked "frame lost" repeat old values. The robot keeps driving on them for at most
+  `RC_LOST_HOLD_MS` (1 s) after the last frame with new data; most receivers raise their failsafe
+  flag earlier.
+- PWM input: a pulse that differs by more than 150 µs from the last one is used only when the next
+  pulse changed the same way, because a wire that breaks during a pulse cuts it short. Large stick
+  movements arrive one frame (about 20 ms) later; returning to centre is never delayed.
+- Battery missing: with a USB host attached and VBAT below 5.5 V (`DRIVE_USB_MIN_VBAT_MV`) for
+  50 ms, the robot disarms and needs neutral sticks after the battery is back. USB alone feeds
+  almost 5 V to VBAT, enough for the motor drivers. Without a USB host there is no low-voltage
+  cut-off, and a power bank or charger is not detected.
 - Disarmed and failsafe action: both bridges brake (both low-side FETs on), which stops the robot
   fastest, and the PWM pads stop sending pulses so the weapon ESC turns off
   (`MOTOR_DISARMED_BRAKE = 1`, `SERVO_FAILSAFE_US = 0`). Between reset and the first pass of the
@@ -149,7 +160,11 @@ console.
 - Most of the stop time after the transmitter is switched off is the receiver's own failsafe
   delay, not the firmware's. Set the receiver failsafe to "No pulses" where it offers that, so it
   stops sending frames as soon as it loses the link.
-- Hardware watchdog, 250 ms. USB stdout gives up after 5 ms so a stalled terminal cannot hold up
+- Hardware watchdog, 250 ms. In the modes that can drive (`drive`, `failsafe`, `motor`, `thermal`)
+  it also runs while a debugger halts the CPU, because the PWM keeps its last output: a halt or
+  breakpoint resets the board after 250 ms.
+- The `motor` and `thermal` modes stop and forget pending keys when the USB terminal goes away.
+- USB stdout gives up after 5 ms so a stalled terminal cannot hold up
   the control loop.
 
 ## Layout
