@@ -877,6 +877,25 @@ static void s_motor_mode(void) {
     sim_run_ms(100);
     BRIDGE(1, MOTOR_TEST_MAX_PERMILLE, 0, 1000 - MOTOR_TEST_MAX_PERMILLE, 0, "B at the duty limit");
 }
+
+// The stop key travels over USB: without a terminal the motor must not keep running.
+static void motor_mode_usb_loss(bool *signal) {
+    sim_boot(fw);
+    sim_run_ms(2100);
+    sim_key('f');
+    sim_run_ms(100);
+    BRIDGE(0, 100, 0, 900, 0, "A forward 10 %");
+    *signal = false;
+    uint64_t t = sim_now();
+    sim_run_ms(100);
+    uint64_t t_stop = both_bridges(t, false);
+    EXPECT(t_stop && ms_of(t_stop - t) <= 10.0, "motor still driven 100 ms after USB was lost");
+    *signal = true;
+    sim_run_ms(500);
+    EXPECT(!driven_between(t + MS(10), sim_now()), "motor started again when USB came back");
+}
+static void s_motor_usb_unplugged(void) { motor_mode_usb_loss(&sim_usb_host); }
+static void s_motor_terminal_closed(void) { motor_mode_usb_loss(&sim_usb_terminal); }
 #endif
 
 #if HYPERION_MODE == HYPERION_MODE_THERMAL
@@ -926,6 +945,36 @@ static void s_thermal_mode(void) {
     BRIDGE(0, 0, 0, 0, 1000, "after undervoltage abort");
     BRIDGE(1, 0, 0, 0, 1000, "after undervoltage abort");
     EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset during the thermal test");
+}
+
+static void s_thermal_usb_unplugged(void) {
+    sim_vbat_mv = 16800;
+    sim_motor_ma[0] = sim_motor_ma[1] = 1450;
+    sim_boot(fw);
+    sim_run_ms(2100);
+    sim_key('2');
+    sim_run_ms(20);
+    sim_key('y');
+    sim_run_ms(1000);
+    BRIDGE(0, 1000, 0, 0, 0, "stall test running");
+    sim_usb_host = false;
+    uint64_t t = sim_now();
+    sim_run_ms(1000);
+    uint64_t t_stop = both_bridges(t, false);
+    EXPECT(t_stop && ms_of(t_stop - t) <= 10.0, "stall test still running 1 s after USB was unplugged");
+    // Unplugged between the selection and the confirmation: the question must be asked again.
+    sim_usb_host = true;
+    sim_run_ms(20);
+    sim_key('a');
+    sim_run_ms(20);
+    sim_usb_host = false;
+    sim_run_ms(20);
+    sim_usb_host = true;
+    sim_run_ms(20);
+    sim_key('y');
+    sim_run_ms(200);
+    EXPECT(!driven_between(t + MS(10), sim_now()), "a selection from before the unplug was confirmed");
+    EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset while waiting for USB");
 }
 #endif
 
@@ -986,9 +1035,12 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_MOTOR
     S(s_motor_mode),
+    S(s_motor_usb_unplugged),
+    S(s_motor_terminal_closed),
 #endif
 #if HYPERION_MODE == HYPERION_MODE_THERMAL
     S(s_thermal_mode),
+    S(s_thermal_usb_unplugged),
 #endif
 };
 

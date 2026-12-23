@@ -25,14 +25,17 @@ static int read_key(void) {
     return c == PICO_ERROR_TIMEOUT ? -1 : c;
 }
 
-// Wait for one key, keeping the watchdog fed. Returns the key.
+// Wait for one key, keeping the watchdog fed. Returns -1 if the USB terminal goes away.
 static int wait_key(void) {
-    int c;
-    while ((c = read_key()) < 0) {
+    while (stdio_usb_connected()) {
+        int c = read_key();
+        if (c >= 0) {
+            return c;
+        }
         watchdog_update();
         sleep_ms(1);
     }
-    return c;
+    return -1;
 }
 
 static uint16_t sense_avg(unsigned channel, int n) {
@@ -258,6 +261,10 @@ void mode_motor(void) {
             break;
         }
 
+        if (!stdio_usb_connected()) {   // nobody can press stop
+            dir = 0;
+            motor_coast_all();
+        }
         if (dir != 0 && (int32_t)(t - run_until) >= 0) {
             dir = 0;
             motor_coast_all();
@@ -321,6 +328,10 @@ static void thermal_run(bool use_a, bool use_b) {
     while (true) {
         watchdog_update();
         uint32_t t = now_ms() - start;
+        if (!stdio_usb_connected()) {
+            stop_reason = "USB disconnected";
+            break;
+        }
         if (read_key() == ' ') {
             stop_reason = "aborted by user";
             break;
@@ -422,6 +433,10 @@ static void thermal_run(bool use_a, bool use_b) {
 
 void mode_thermal(void) {
     while (true) {
+        while (!stdio_usb_connected()) {
+            watchdog_update();
+            sleep_ms(1);
+        }
         printf("\nthermal test: 100 %% forward into a LOCKED rotor, max %d s or %d TSD events.\n"
                "Clamp the motor shaft. Thermocouple or IR camera on U2/U3. Space aborts.\n"
                "Select: a = motor A, b = motor B, 2 = both. ", THERMAL_TEST_MAX_S,
