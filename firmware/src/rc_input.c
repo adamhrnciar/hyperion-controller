@@ -92,7 +92,7 @@ bool rc_input_latest(rc_frame_t *out, uint32_t *age_ms) {
     restore_interrupts(irq);
 
     uint64_t now = time_us_64();
-    if (out->frame_lost && (held_only || now - t_fresh > RC_LOST_HOLD_MS * 1000u)) {
+    if (RC_LOST_HOLD_MS > 0 && out->frame_lost && (held_only || now - t_fresh > RC_LOST_HOLD_MS * 1000u)) {
         out->failsafe = true;
     }
     uint64_t age = (now - t) / 1000u;

@@ -676,7 +676,8 @@ static void s_sbus_baud_tolerance(void) {
 }
 
 // Frames that only repeat old values (frame lost, no failsafe flag): fine for a short fade,
-// not for ever.
+// not for ever (built with RC_LOST_HOLD_MS set).
+#if RC_LOST_HOLD_MS > 0
 static void s_sbus_frame_lost(void) {
     boot_armed();
     sticks(1500, 1650, 1800);
@@ -690,13 +691,18 @@ static void s_sbus_frame_lost(void) {
     BRIDGE(0, 263, 0, 737, 0, "good frames again");
     rx.tx_on = false;
     uint64_t t_off = sim_now();
-    sim_run_ms(3000);
+    sim_run_ms(RC_LOST_HOLD_MS + 900);
     uint64_t t_stop = both_bridges(t_off, true);
     double dt = t_stop ? ms_of(t_stop - rx.last_end) : INFINITY;
     printf("    last good frame -> braking with lost frames only: %.0f ms\n", dt);
     EXPECT(dt <= RC_LOST_HOLD_MS + 2.1, "lost frames keep the motors running for %.0f ms", dt);
     EXPECT(sim_servo(0).pulse_us == 0, "lost frames keep the weapon running");
+    // The resume window counts from the last frame with new data, so it is over too.
+    rx.tx_on = true;
+    sim_run_ms(500);
+    EXPECT(t_stop && !driven_between(t_stop, sim_now()), "robot drove on with the stick held");
 }
+#endif
 
 // A frame cut short, a bad header and a parity error must each cost only that frame.
 static void s_sbus_corrupt_frames(void) {
@@ -779,7 +785,8 @@ static void s_pwm_timer_wrap_dead_channel(void) {
 }
 
 // The wire breaks 1000 us into a 1500 us pulse: the pull-down ends the pulse early, and it
-// reads as a full-reverse (CH2) or full-turn (CH1) command.
+// reads as a full-reverse (CH2) or full-turn (CH1) command (built with RC_PWM_CONFIRM_US set).
+#if RC_PWM_CONFIRM_US > 0
 static void pwm_pulse_cut_short(int ch) {
     boot_armed();
     uint64_t tick = rx.tick;
@@ -797,8 +804,9 @@ static void pwm_pulse_cut_short(int ch) {
 }
 static void s_pwm_ch1_pulse_cut_short(void) { pwm_pulse_cut_short(0); }
 static void s_pwm_ch2_pulse_cut_short(void) { pwm_pulse_cut_short(1); }
+#endif
 
-// Fast stick movements, more than PWM_JUMP_US per frame, must still get through.
+// Fast stick movements, 200 us per frame, must get through with and without RC_PWM_CONFIRM_US.
 static void s_pwm_fast_stick(void) {
     boot_armed();
     sticks(1500, 1700, 1000);
@@ -1265,14 +1273,18 @@ static const scenario_t scenarios[] = {
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     S(s_sbus_baud_tolerance),
     S(s_sbus_corrupt_frames),
+#if RC_LOST_HOLD_MS > 0
     S(s_sbus_frame_lost),
+#endif
 #endif
 #if RC_PROTOCOL == RC_PROTOCOL_PWM
     S(s_pwm_ch1_wire_break),
     S(s_pwm_ch2_wire_break),
     S(s_pwm_wires_break_in_turn),
+#if RC_PWM_CONFIRM_US > 0
     S(s_pwm_ch1_pulse_cut_short),
     S(s_pwm_ch2_pulse_cut_short),
+#endif
     S(s_pwm_fast_stick),
     S(s_pwm_timer_wrap_dead_channel),
 #endif

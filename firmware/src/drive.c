@@ -59,7 +59,7 @@ void drive_run(bool verbose) {
         bool arm_off_seen = rc_input_take_arm_off();
         bool have = rc_input_latest(&f, &age_ms);
         bool link_ok = have && !f.failsafe && age_ms <= RC_TIMEOUT_MS;
-        if (link_ok) {
+        if (link_ok && !(RC_LOST_HOLD_MS > 0 && f.frame_lost)) {
             last_good_frame_ms = now - age_ms;
         }
 

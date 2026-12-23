@@ -19,7 +19,6 @@
 #define PWM_MIN_US          800
 #define PWM_MAX_US          2200
 #define PWM_CH_TIMEOUT_US   (RC_TIMEOUT_MS * 1000u)
-#define PWM_JUMP_US         150     // a larger change needs a second pulse to confirm it
 
 static const uint pwm_pins[PWM_CHANNELS] = {PIN_RC_RX, PIN_RC_TX};
 static uint32_t rise_us[PWM_CHANNELS];
@@ -30,12 +29,11 @@ static int8_t jump_dir[PWM_CHANNELS];    // direction of an unconfirmed jump, 0 
 static uint64_t jump_us[PWM_CHANNELS];
 static uint32_t errors;
 
-// A wire that breaks (or makes contact) during a pulse cuts it short: 1500 us can read as
-// 1000 us, full reverse. A large change therefore waits for a second pulse that changed the
-// same way, one frame later. A pulse at centre stops the channel and is never delayed.
+// Optional protection against pulses cut short by a breaking wire, see RC_PWM_CONFIRM_US.
+// A pulse at centre stops the channel and is never delayed.
 static bool pulse_confirmed(int ch, uint16_t w, uint64_t now64) {
     int delta = (int)w - width_us[ch];
-    if (!seen[ch] || abs(delta) <= PWM_JUMP_US || abs((int)w - RC_CENTER_US) <= RC_DEADBAND_US) {
+    if (RC_PWM_CONFIRM_US == 0 || !seen[ch] || abs(delta) <= RC_PWM_CONFIRM_US || abs((int)w - RC_CENTER_US) <= RC_DEADBAND_US) {
         jump_dir[ch] = 0;
         return true;
     }
