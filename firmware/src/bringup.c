@@ -309,6 +309,7 @@ typedef struct {
     uint32_t first_tsd_ms;
     uint32_t trip_start_ms;
     uint32_t on_ms;
+    uint32_t done_ms;       // switched off at the TSD limit, 0 = still running
 } thermal_ch_t;
 
 static void thermal_run(bool use_a, bool use_b) {
@@ -354,7 +355,7 @@ static void thermal_run(bool use_a, bool use_b) {
         bool all_done = true;
         for (int m = 0; m < MOTOR_COUNT; m++) {
             thermal_ch_t *c = &ch[m];
-            if (!c->active) {
+            if (!c->active || c->done_ms) {
                 continue;
             }
             float i = (float)sense_motor_ma((motor_id_t)m);
@@ -387,6 +388,11 @@ static void thermal_run(bool use_a, bool use_b) {
             }
             if (c->tsd_count < THERMAL_TEST_MAX_TSD) {
                 all_done = false;
+            } else {
+                // Do not let it recover and heat up again while the other channel runs on.
+                motor_coast((motor_id_t)m);
+                c->done_ms = t;
+                printf("# motor %c off: TSD count limit\n", 'A' + m);
             }
         }
         if (all_done) {
@@ -398,7 +404,7 @@ static void thermal_run(bool use_a, bool use_b) {
             last_log = t;
             float mcu = sense_mcu_temp_c();
             for (int m = 0; m < MOTOR_COUNT; m++) {
-                if (ch[m].active) {
+                if (ch[m].active && !ch[m].done_ms) {
                     printf("%lu,%c,%s,%.0f,%lu,%.1f,%lu\n", (unsigned long)t, 'A' + m,
                            ch[m].tripped ? "TSD" : "ON", (double)ch[m].filt_ma,
                            (unsigned long)vbat, (double)mcu, (unsigned long)ch[m].tsd_count);
@@ -422,8 +428,9 @@ static void thermal_run(bool use_a, bool use_b) {
         } else {
             printf("none");
         }
+        uint32_t ran = c->done_ms ? c->done_ms : total;
         printf(", TSD events %lu, on-time %lu %%\n", (unsigned long)c->tsd_count,
-               (unsigned long)(total ? c->on_ms * 100u / total : 0));
+               (unsigned long)(ran ? c->on_ms * 100u / ran : 0));
         if (c->stall_ma < 300) {
             printf("# motor %c: stall current < 300 mA. Rotor not locked, or motor resistance "
                    "too high to reach the 1.47 A limit at this voltage.\n", 'A' + m);

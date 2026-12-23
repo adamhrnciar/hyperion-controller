@@ -947,6 +947,35 @@ static void s_thermal_mode(void) {
     EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset during the thermal test");
 }
 
+// Both channels stalled, A reaches the shutdown limit first: A must stay off while B runs on.
+static void s_thermal_limit_per_channel(void) {
+    sim_vbat_mv = 16800;
+    sim_motor_ma[0] = sim_motor_ma[1] = 1450;
+    sim_boot(fw);
+    sim_run_ms(2100);
+    sim_key('2');
+    sim_run_ms(20);
+    sim_key('y');
+    sim_run_ms(1000);
+    for (int i = 0; i < THERMAL_TEST_MAX_TSD; i++) {
+        BRIDGE(0, 1000, 0, 0, 0, "A below its limit");
+        sim_motor_ma[0] = 0;
+        sim_run_ms(100);
+        sim_motor_ma[0] = 1450;
+        sim_run_ms(100);
+    }
+    BRIDGE(0, 0, 0, 0, 1000, "A at its limit");
+    BRIDGE(1, 1000, 0, 0, 0, "B still running");
+    for (int i = 0; i < THERMAL_TEST_MAX_TSD; i++) {
+        sim_motor_ma[1] = 0;
+        sim_run_ms(100);
+        sim_motor_ma[1] = 1450;
+        sim_run_ms(100);
+    }
+    BRIDGE(1, 0, 0, 0, 1000, "B at its limit");
+    EXPECT(sim_log_find("stopped: TSD count limit", 0, NULL), "test did not end at the TSD limit");
+}
+
 static void s_thermal_usb_unplugged(void) {
     sim_vbat_mv = 16800;
     sim_motor_ma[0] = sim_motor_ma[1] = 1450;
@@ -1040,6 +1069,7 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_THERMAL
     S(s_thermal_mode),
+    S(s_thermal_limit_per_channel),
     S(s_thermal_usb_unplugged),
 #endif
 };
