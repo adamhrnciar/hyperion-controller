@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Servo-pulse (PWM) receiver input: CH1 on the RC_RX pad, CH2 on the RC_TX pad.
-// Pulse widths are timed with GPIO edge interrupts. A frame is published on
-// every CH1 pulse; a channel with no valid pulse for RC_TIMEOUT_MS is
-// reported as failsafe, so a dead CH2 wire also stops the robot.
+// Pulse widths are timed with GPIO edge interrupts. Every pulse updates the frame,
+// which is as old as its oldest channel: one dead wire stops the robot RC_TIMEOUT_MS
+// after the last pulse on it. CH1 pulses count as frames in the statistics.
 // Unused channels read 1500 us.
 
 #include "rc_input.h"
@@ -46,20 +46,24 @@ static void rc_pwm_edge(uint gpio, uint32_t events) {
     good_us[ch] = now64;
     seen[ch] = true;
 
-    if (ch != 0) {
-        return;
-    }
     rc_frame_t f = {.count = PWM_CHANNELS};
     for (int i = 0; i < RC_MAX_CHANNELS; i++) {
         f.us[i] = RC_CENTER_US;
     }
+    uint64_t oldest = now64;
     for (int i = 0; i < PWM_CHANNELS; i++) {
         f.us[i] = width_us[i];
+        if (good_us[i] < oldest) {
+            oldest = good_us[i];
+        }
         if (!seen[i] || now64 - good_us[i] > PWM_CH_TIMEOUT_US) {
             f.failsafe = true;
         }
     }
-    rc_input_publish(&f);
+    rc_input_update(&f, oldest);
+    if (ch == 0) {
+        rc_input_count_frame();
+    }
 }
 
 void rc_pwm_init(void) {

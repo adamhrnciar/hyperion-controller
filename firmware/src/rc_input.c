@@ -33,16 +33,24 @@ const char *rc_input_protocol_name(void) {
     return "?";
 }
 
-// Called from interrupt context.
-void rc_input_publish(const rc_frame_t *f) {
+// These are called from interrupt context.
+void rc_input_update(const rc_frame_t *f, uint64_t t_us) {
     latest = *f;
-    latest_us = time_us_64();
+    latest_us = t_us;
     have_frame = true;
     if (!f->frame_lost) {
         fresh_us = latest_us;
         have_fresh = true;
     }
+}
+
+void rc_input_count_frame(void) {
     frames++;
+}
+
+void rc_input_publish(const rc_frame_t *f) {
+    rc_input_update(f, time_us_64());
+    rc_input_count_frame();
 }
 
 void rc_input_count_errors(uint32_t errors_total) {

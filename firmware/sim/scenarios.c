@@ -122,6 +122,8 @@ static struct {
     double baud_scale;
     uint64_t last_end;      // end of the last frame sent with the link up
     uint64_t first_end;
+    uint64_t tick;          // start of the last frame
+    uint64_t ch_end[2];     // PWM: end of the last pulse on each channel
     uint32_t frames;
 } rx = {.period_us = 9000, .baud_scale = 1.0};
 
@@ -186,6 +188,7 @@ static uint64_t rx_send(uint64_t t, bool link) {
         if (!rx.cut[i]) {
             sim_line(pin[i], t, LINE_HIGH);
             sim_line(pin[i], t + US(rx.ch[i]), LINE_LOW);
+            rx.ch_end[i] = t + US(rx.ch[i]);
             if (i == 0) {
                 end = t + US(rx.ch[i]);
             }
@@ -202,6 +205,7 @@ static void rx_tick(void *arg) {
         return;
     }
     uint64_t t = sim_now();
+    rx.tick = t;
     bool silent = !rx.tx_on && rx.fs == FS_NO_PULSES && RC_PROTOCOL != RC_PROTOCOL_CRSF;
     if (!silent) {
         uint64_t end = rx_send(t, rx.tx_on);
@@ -743,9 +747,9 @@ static void pwm_wire_break(int ch) {
     uint64_t t_cut = sim_now();
     sim_run_ms(300);
     uint64_t t_stop = both_bridges(t_cut, true);
-    double dt = t_stop ? ms_of(t_stop - t_cut) : INFINITY;
-    printf("    CH%d wire cut -> braking after %.1f ms\n", ch + 1, dt);
-    EXPECT(dt <= RC_TIMEOUT_MS + 2 * FRAME_MS + 2.0, "CH%d broken: stop took %.1f ms", ch + 1, dt);
+    double dt = t_stop ? ms_of(t_stop - rx.ch_end[ch]) : INFINITY;
+    printf("    last CH%d pulse -> braking: %.1f ms\n", ch + 1, dt);
+    EXPECT(dt <= RC_TIMEOUT_MS + 2.1, "CH%d broken: stop took %.1f ms", ch + 1, dt);
     sim_run_ms(2000);
     EXPECT(!driven_between(t_stop, sim_now()), "motor driven with CH%d broken", ch + 1);
 }
@@ -767,6 +771,22 @@ static void s_pwm_timer_wrap_dead_channel(void) {
     uint64_t up = sim_log_find("link UP", t_cut + MS(200), &line);
     EXPECT(up == 0, "stale CH2 pulse accepted %.1f min after the wire broke: \"%s\"",
            ms_of(up - t_cut) / 60000.0, line ? line : "");
+}
+
+// CH2 breaks, CH1 follows 50 ms later: the CH1 pulses must not make the old CH2 value newer.
+static void s_pwm_wires_break_in_turn(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    sim_run_ms(200);
+    rx.cut[1] = true;
+    sim_run_until(rx.ch_end[1] + MS(50));
+    rx.cut[0] = true;
+    uint64_t t_cut = sim_now();
+    sim_run_ms(300);
+    uint64_t t_stop = both_bridges(t_cut, true);
+    double dt = t_stop ? ms_of(t_stop - rx.ch_end[1]) : INFINITY;
+    printf("    last CH2 pulse -> braking: %.1f ms\n", dt);
+    EXPECT(dt <= RC_TIMEOUT_MS + 2.1, "stop took %.1f ms after the last throttle pulse", dt);
 }
 
 static void s_pwm_ch1_wire_break(void) { pwm_wire_break(0); }
@@ -1181,6 +1201,7 @@ static const scenario_t scenarios[] = {
 #if RC_PROTOCOL == RC_PROTOCOL_PWM
     S(s_pwm_ch1_wire_break),
     S(s_pwm_ch2_wire_break),
+    S(s_pwm_wires_break_in_turn),
     S(s_pwm_timer_wrap_dead_channel),
 #endif
 #if RC_CH_ARM >= 0
