@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Hyperion naživo</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='8' fill='%23fb6d00'/%3E%3Cellipse cx='16' cy='16' rx='15' ry='4.5' fill='none' stroke='%23fbe8cf' stroke-width='2' transform='rotate(-20 16 16)'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script>
+</head>
+<body data-mode="twin">
+<canvas id="view" aria-label="3D model dosky Hyperion s batériami a motorom"></canvas>
+<div id="labels"></div>
+
+<header>
+  <img src="assets/logo.svg" alt="Hyperion" width="198" height="40">
+  <div class="status">
+    <span class="read"><b id="vbat">0,0</b> V batérie</span>
+    <span class="read"><b id="amps">0</b> mA motor</span>
+    <button id="link" type="button"><i></i><span id="linkText">Pripojiť dosku</span></button>
+  </div>
+</header>
+
+<p id="note" role="status" hidden></p>
+
+<aside>
+  <section id="p-twin">
+    <h1>Pohni ňou</h1>
+    <p id="twinText"></p>
+    <div class="big"><b id="g">1,0</b><span>g<br><small id="gText">pokoj</small></span></div>
+    <div class="bar"><i id="gBar"></i><u id="gMax"></u></div>
+    <p class="row small"><span>Rekord <b id="gRec">1,0</b> g</span><button id="gReset" type="button" class="link">Vynulovať</button></p>
+    <figure>
+      <figcaption>Zrýchlenie za posledných 6 sekúnd (g)</figcaption>
+      <canvas id="scope" height="120" aria-label="Živý graf zrýchlenia v troch osiach"></canvas>
+      <ul id="legend"></ul>
+    </figure>
+    <div class="row">
+      <button id="zero" type="button">Narovnať smer</button>
+      <button id="shake" type="button">Zatriasť</button>
+      <button id="edge" type="button">Nastaviť strany</button>
+    </div>
+    <fieldset id="led"><legend>Zelené svetielko na doske</legend>
+      <label><input type="radio" name="led" value="0" checked>Tep</label>
+      <label><input type="radio" name="led" value="2">Svieti</label>
+      <label><input type="radio" name="led" value="3">Bliká</label>
+      <label><input type="radio" name="led" value="1">Vypnuté</label>
+    </fieldset>
+  </section>
+
+  <section id="p-inside" hidden>
+    <h1>Čo je vnútri</h1>
+    <p>Celá doska má 34 × 28 mm, menej ako krabička zápaliek. Klikni na súčiastku.</p>
+    <div id="parts"></div>
+  </section>
+
+  <section id="p-motor" hidden>
+    <h1>Roztoč motor</h1>
+    <div class="big"><b id="pwr">0</b><span>%<br><small id="pwrText">stojí</small></span></div>
+    <input id="throttle" type="range" min="-100" max="100" value="0" step="1" aria-label="Výkon motora v percentách">
+    <p class="row small"><span>dozadu</span><span>stop</span><span>dopredu</span></p>
+    <label class="switch"><input id="tilt" type="checkbox"><span></span>Ovládať nakláňaním dosky</label>
+    <h2>Motor vie aj spievať</h2>
+    <p class="small">Prúd v cievke kmitá v rytme tónu, takže sa rozozvučí samotný motor.</p>
+    <div id="songs" class="row"></div>
+    <div id="piano" aria-label="Klávesy"></div>
+    <fieldset id="which"><legend>Kde je motor zapojený</legend>
+      <label><input type="radio" name="which" value="0">M1</label>
+      <label><input type="radio" name="which" value="1" checked>M2</label>
+    </fieldset>
+  </section>
+
+  <section id="p-flight" hidden>
+    <h1>Let k Saturnu</h1>
+    <p id="flightText">Doska je tvoja loď. Drž ju vodorovne, nakláňaj a prelietaj bránami. Stred brány je za dvojnásobok.</p>
+    <button id="play" type="button" class="main">Štart</button>
+    <label class="switch"><input id="engine" type="checkbox" checked><span></span>Motor ide spolu s loďou</label>
+    <p class="row small"><span>Najlepší let</span><b id="best">0</b></p>
+  </section>
+</aside>
+
+<div id="hud" hidden>
+  <span><small>Body</small><b id="score">0</b></span>
+  <span><small>Séria</small><b id="combo">×1</b></span>
+  <span><small>Čas</small><b id="time">45</b></span>
+</div>
+<div id="flash" aria-live="polite"></div>
+
+<nav>
+  <button type="button" data-go="twin" aria-pressed="true">Pohyb</button>
+  <button type="button" data-go="inside">Vnútro</button>
+  <button type="button" data-go="motor">Motor</button>
+  <button type="button" data-go="flight">Let</button>
+  <button type="button" id="stop">Stop</button>
+</nav>
+
+<div id="load"><img src="assets/logo.svg" alt="" width="297" height="60"><div class="bar"><i id="loadBar"></i></div><p id="loadText">Skladám dosku…</p></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
