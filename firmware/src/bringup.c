@@ -11,9 +11,11 @@
 #include "pins.h"
 #include "rc_input.h"
 #include "sense.h"
+#include "core/acc_scale.h"
 
 #include "hardware/gpio.h"
 #include "hardware/watchdog.h"
+#include "pico/stdio_usb.h"
 #include "pico/stdlib.h"
 
 static uint32_t now_ms(void) {
@@ -122,12 +124,27 @@ void mode_rc(void) {
             printf("\n");
             prev = st;
             last = t;
+            rc_input_send_battery(sense_vbat_mv(), 0);
         }
         sleep_ms(1);
     }
 }
 
 // --- imu ---------------------------------------------------------------------
+
+static void imu_sample(imu_raw_t *d, acc_scale_t *scale) {
+    float acc[3], gyro[3];
+    imu_read(d);
+    for (int i = 0; i < 3; i++) {
+        acc[i] = imu_accel_mg(d->accel[i]) * 0.001f;
+        gyro[i] = imu_gyro_dps(d->gyro[i]);
+    }
+    if (acc_scale_update(scale, acc, gyro)) {
+        printf("imu: %s from gravity at rest, acceleration x %.1f\n",
+               scale->scale < 1.0f ? "LSM6DSV16X (+-16 g)" : "LSM6DSV32X (+-32 g)",
+               (double)scale->scale);
+    }
+}
 
 void mode_imu(void) {
     printf("imu: LSM6DSV32X on SPI0 at %d Hz\n", IMU_SPI_HZ);
@@ -142,13 +159,15 @@ void mode_imu(void) {
     printf("imu: WHO_AM_I 0x%02X OK. Keep the board still for 1 s (gyro bias).\n", imu_who_am_i());
 
     imu_raw_t d = {0};
+    acc_scale_t scale;
+    acc_scale_init(&scale);
     int32_t bias_sum[3] = {0};
     int n = 0;
     uint32_t t0 = now_ms();
     while (now_ms() - t0 < 1000) {
         watchdog_update();
         if (imu_data_ready()) {
-            imu_read(&d);
+            imu_sample(&d, &scale);
             for (int i = 0; i < 3; i++) {
                 bias_sum[i] += d.gyro[i];
             }
@@ -171,13 +190,14 @@ void mode_imu(void) {
     while (true) {
         watchdog_update();
         if (imu_data_ready()) {
-            imu_read(&d);
+            imu_sample(&d, &scale);
             samples++;
         }
         uint32_t t = now_ms();
         if (t - last >= 100) {
-            float ax = imu_accel_mg(d.accel[0]), ay = imu_accel_mg(d.accel[1]),
-                  az = imu_accel_mg(d.accel[2]);
+            float ax = imu_accel_mg(d.accel[0]) * scale.scale,
+                  ay = imu_accel_mg(d.accel[1]) * scale.scale,
+                  az = imu_accel_mg(d.accel[2]) * scale.scale;
             float mag = sqrtf(ax * ax + ay * ay + az * az);
             printf("acc %7.0f %7.0f %7.0f mg |a| %5.0f mg  gyro %7.2f %7.2f %7.2f dps  "
                    "T %.1f C  %lu Hz\n",
@@ -258,7 +278,8 @@ void mode_motor(void) {
             break;
         }
 
-        if (dir != 0 && (int32_t)(t - run_until) >= 0) {
+        // A closed console cannot send the stop key.
+        if (dir != 0 && ((int32_t)(t - run_until) >= 0 || !stdio_usb_connected())) {
             dir = 0;
             motor_coast_all();
             printf("auto stop\n");
@@ -323,6 +344,10 @@ static void thermal_run(bool use_a, bool use_b) {
         uint32_t t = now_ms() - start;
         if (read_key() == ' ') {
             stop_reason = "aborted by user";
+            break;
+        }
+        if (!stdio_usb_connected()) {
+            stop_reason = "USB console closed";     // nobody could press space any more
             break;
         }
         if (t >= THERMAL_TEST_MAX_S * 1000u) {

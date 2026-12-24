@@ -4,6 +4,7 @@
 // Frame: [sync][len][type][payload ...][crc8]
 //   len counts type + payload + crc. CRC-8/DVB-S2 (poly 0xD5) over type + payload.
 //   0x16 RC_CHANNELS_PACKED: 22 bytes, 16 x 11-bit channels (same packing as SBUS)
+//   0x08 BATTERY (sent):     8 bytes, big-endian: 0.1 V, 0.1 A, mAh used (3 bytes), % left
 //   0x14 LINK_STATISTICS:    10 bytes, [2] = uplink link quality (%)
 
 #pragma once
@@ -15,9 +16,11 @@
 
 #define CRSF_SYNC_FC        0xC8
 #define CRSF_SYNC_TX        0xEE
+#define CRSF_TYPE_BATTERY   0x08
 #define CRSF_TYPE_LINK      0x14
 #define CRSF_TYPE_RC        0x16
 #define CRSF_MAX_FRAME      64
+#define CRSF_BATTERY_FRAME_LEN 12
 #define CRSF_GAP_US         500u    // bytes are 24 us apart inside a frame at 420 kbaud
 
 typedef enum {
@@ -40,3 +43,6 @@ typedef struct {
 void crsf_parser_init(crsf_parser_t *p);
 crsf_result_t crsf_parser_feed(crsf_parser_t *p, uint8_t byte, uint32_t now_us, rc_frame_t *out);
 uint8_t crsf_crc8(const uint8_t *data, int len);
+
+// Battery telemetry frame. Used capacity and percent left are not measured and sent as 0.
+void crsf_battery_frame(uint8_t out[CRSF_BATTERY_FRAME_LEN], uint32_t mv, uint32_t ma);

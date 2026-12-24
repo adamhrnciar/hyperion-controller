@@ -27,7 +27,7 @@ static void sbus_pio_irq(void) {
         bool parity_ok = sbus_parity_ok(data, (uint8_t)(w >> 8));
         rc_frame_t f;
         if (sbus_parser_feed(&parser, data, parity_ok, time_us_32(), &f)) {
-            rc_input_publish(&f);
+            rc_input_publish(&f, time_us_64());
         }
     }
     rc_input_count_errors(parser.errors);

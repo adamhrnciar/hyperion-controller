@@ -219,6 +219,7 @@ TP19 RC_TX. UART0 at 420000 baud.
 | 9.2.2 | Errors over 60 s | 0 CRC errors. |
 | 9.2.3 | Channels | As 9.1.3. |
 | 9.2.4 | Transmitter off | Frames stop (ELRS "No pulses") or link quality 0 sets `fs 1`. LOST within 60 ms of the last frame. |
+| 9.2.5 | Telemetry page of the transmitter, after sensor discovery | Battery voltage within ±3 % of the DMM; current about 0 A. The frame rate and errors of 9.2.1 and 9.2.2 do not change. |
 
 ### 9.3 PWM
 
@@ -227,14 +228,16 @@ Rebuild with `-DHYPERION_RC_PROTOCOL=PWM`. Receiver CH1 to TP20 RC_RX, CH2 to TP
 | # | Check | Pass |
 |---|---|---|
 | 9.3.1 | CH1, CH2 values | Match the receiver pulse widths on the scope within ±5 µs. |
-| 9.3.2 | Unplug CH2 | `fs 1` within 60 ms. |
+| 9.3.2 | Unplug CH2 | LOST within 60 ms. |
 | 9.3.3 | Unplug CH1 | LOST within 60 ms. |
+
+The frame rate shows twice the receiver's pulse rate, because CH1 and CH2 each count.
 
 ## 10. IMU (`hyperion_imu`)
 
 | # | Check | Pass |
 |---|---|---|
-| 10.1 | WHO_AM_I | 0x70. If it reads 0x00 or 0xFF: check U6 soldering, IMU_CS (GPIO17) and SPI pins. |
+| 10.1 | WHO_AM_I and part | 0x70. The LSM6DSV16X has the same value: if it is fitted, an `LSM6DSV16X` line appears within a second of lying still and the readings are corrected. No such line means LSM6DSV32X. Record the part. If WHO_AM_I reads 0x00 or 0xFF: check U6 soldering, IMU_CS (GPIO17) and SPI pins. |
 | 10.2 | Data rate | About 960 samples/s (gyro data-ready on INT1, GPIO20). 0 means INT1 is not reaching the MCU. |
 | 10.3 | Board flat, top up, still | \|a\| = 1000 ±50 mg, one axis about ±1000 mg, the other two within ±50 mg. Record which axis and sign points up. |
 | 10.4 | Gyro bias, still | Each axis within ±3 dps. |

@@ -17,7 +17,7 @@ set(CMAKE_C_STANDARD 11)
 pico_sdk_init()
 
 # --- Build options -----------------------------------------------------------------
-set(HYPERION_MODES "drive;blink;adc;rc;imu;motor;failsafe;thermal" CACHE STRING
+set(HYPERION_MODES "drive;blink;adc;rc;imu;motor;failsafe;thermal;demo" CACHE STRING
         "Firmware modes to build, one hyperion_<mode>.uf2 each")
 set(HYPERION_RC_PROTOCOL "SBUS" CACHE STRING "Receiver protocol: SBUS, CRSF or PWM")
 set_property(CACHE HYPERION_RC_PROTOCOL PROPERTY STRINGS SBUS CRSF PWM)
@@ -27,6 +27,7 @@ set(HYPERION_EXTRA_DEFINES "" CACHE STRING
 set(HYPERION_SOURCES
         src/main.c
         src/bringup.c
+        src/demo.c
         src/drive.c
         src/motor.c
         src/servo_out.c
@@ -39,6 +40,8 @@ set(HYPERION_SOURCES
         src/core/rc.c
         src/core/sbus.c
         src/core/crsf.c
+        src/core/acc_scale.c
+        src/core/ahrs.c
         src/core/arming.c
         src/core/mixer.c
 )
@@ -59,6 +62,8 @@ foreach (mode IN LISTS HYPERION_MODES)
             RC_PROTOCOL=RC_PROTOCOL_${HYPERION_RC_PROTOCOL}
             # Never let a stalled USB terminal block the control loop for long.
             PICO_STDIO_USB_STDOUT_TIMEOUT_US=5000
+            # The SDK default of 64 bytes makes every longer line wait for the host.
+            CFG_TUD_CDC_TX_BUFSIZE=512
             ${HYPERION_EXTRA_DEFINES}
     )
     target_link_libraries(${target}

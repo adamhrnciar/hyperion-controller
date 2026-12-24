@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "config.h"
+#include "console.h"
 #include "core/arming.h"
 #include "core/mixer.h"
 #include "led.h"
@@ -15,7 +16,9 @@
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
 
-#define LOOP_PERIOD_US 1000
+#define LOOP_PERIOD_US  1000
+#define TELEMETRY_MS    500
+#define STATUS_LINE_MAX 160
 
 // A configured arm switch that the receiver does not send counts as off.
 static bool arm_switch_on(const rc_frame_t *f) {
@@ -41,6 +44,7 @@ void drive_run(bool verbose) {
     arming_init(&arm, ARM_NEUTRAL_HOLD_MS, ARM_RESUME_MS);
     arm_state_t prev = arm.state;
     uint32_t last_status_ms = 0;
+    uint32_t last_telemetry_ms = 0;
     uint32_t last_good_frame_ms = 0;
     bool link_was_ok = false;
 
@@ -111,7 +115,14 @@ void drive_run(bool verbose) {
             }
         }
 
-        if (now - last_status_ms >= (verbose ? 200u : 1000u)) {
+        if (now - last_telemetry_ms >= TELEMETRY_MS) {
+            last_telemetry_ms = now;
+            rc_input_send_battery(sense_vbat_mv(),
+                                  sense_motor_ma(MOTOR_A) + sense_motor_ma(MOTOR_B));
+        }
+
+        // A terminal that does not read must not hold up the loop: wait for room in the buffer.
+        if (now - last_status_ms >= (verbose ? 200u : 1000u) && console_has_room(STATUS_LINE_MAX)) {
             last_status_ms = now;
             rc_stats_t st;
             rc_input_stats(&st);
@@ -123,7 +134,8 @@ void drive_run(bool verbose) {
                    (unsigned long)st.errors);
         }
 
-        while (time_us_32() - loop_start < LOOP_PERIOD_US) {
+        // A new frame starts the next pass at once, so the sticks do not wait for the period.
+        while (!rc_input_fresh() && time_us_32() - loop_start < LOOP_PERIOD_US) {
             tight_loop_contents();
         }
     }

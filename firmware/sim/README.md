@@ -24,7 +24,8 @@ virtual time, counted in 150 MHz system-clock ticks:
 | GPIO pads | Function select, output enable, pulls, input inversion, edge interrupts. `gpio_set_function` clears the inversion, as the SDK does. |
 | PWM | Slices with wrap, divider and double-buffered compare values (taken at the next wrap). |
 | PIO | One instruction per PIO cycle with delays, fractional clock divider, wrap, RX FIFO (joined) and its interrupt. Opcodes: JMP, WAIT, IN, PUSH, SET. |
-| UART0 | PL011 receive FIFO, interrupt at 4 bytes or after 32 idle bit times, baud and pin-mux check. |
+| UART0 | PL011 receive FIFO, interrupt at 4 bytes or after 32 idle bit times, baud and pin-mux check. Transmit FIFO with the time each byte takes on the wire. |
+| USB console | Send buffer that the host empties at 64 bytes per 1 ms, or not at all; a write without room waits up to 5 ms, as in the SDK. |
 | Watchdog | Resets when not fed in time; all pads return to inputs. |
 | ADC | VBAT divider, IPROPI (1500 µA/A into 1.5 kΩ), temperature sensor. |
 | IMU | LSM6DSV32X registers used by the driver: WHO_AM_I, software reset, IF_INC, ODR, full scales, data-ready on INT1, output data in the configured scale. |
@@ -43,17 +44,22 @@ Each scenario runs in its own process. `make` builds one binary per mode and pro
 | `drive_sbus` | `drive` mode | the same without the watchdog key |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |
+| `demo` | `demo` mode | telemetry, attitude, motor commands and notes, stall, low battery, closed USB port, missing IMU, stalled USB terminal |
 
-Measured on the model with the default configuration: the bridges brake 61.2 to 61.7 ms after the
+Measured on the model with the default configuration: the bridges brake 61.0 to 61.8 ms after the
 last frame when the receiver stops sending (`RC_TIMEOUT_MS` + 2 ms is the limit), within one frame
-period when it raises its failsafe flag, and the watchdog resets a hung loop after 250 ms.
+period when it raises its failsafe flag, and the watchdog resets a hung loop after 250 ms. A new
+stick position reaches the bridge inputs within 0.01 ms of the end of its frame with SBUS and PWM
+input and within 0.08 ms with CRSF, where the UART FIFO timeout adds the delay (`s_stick_latency`
+for steering, `s_throttle_latency` for throttle).
+Execution time is not modelled, so expect somewhat more on a board.
 
 ## What it does not prove
 
 - The models come from the datasheets and the SDK sources, not from a board. A wrong assumption
   there passes here and fails on hardware. BRINGUP.md stays the real test.
-- Not modelled: analog behaviour (ringing, brown-out, motor current, current chopping), USB,
-  flash, clock start-up, the second core, interrupt latency and execution time (handlers take no
+- Not modelled: analog behaviour (ringing, brown-out, motor current, current chopping), USB
+  beyond the console send buffer, flash, clock start-up, the second core, interrupt latency and execution time (handlers take no
   time), the one-PWM-period glitch when two compare values are written across a wrap.
 - `s_receiver_hold_without_flag` documents a case the firmware cannot detect: a receiver that
   keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses".

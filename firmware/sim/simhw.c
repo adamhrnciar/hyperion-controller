@@ -67,6 +67,50 @@ static size_t partial_n;
 static int keys[64];
 static int key_head, key_tail;
 
+// USB CDC send buffer. The model host takes one 64-byte packet per 1 ms USB frame, slower than a
+// real one. A printf that does not fit waits like the SDK: until 5 ms pass without any room.
+#define USB_PACKET      64u
+#define USB_TIMEOUT     MS(5)
+bool sim_usb_open = true;
+bool sim_usb_stalled;
+static uint32_t cdc_used;
+static uint64_t cdc_tk, cdc_room_tk, cdc_wait_max;
+
+static void cdc_drain(void) {
+    uint64_t packets = (now_tk - cdc_tk) / MS(1);
+    cdc_tk += packets * MS(1);
+    if (!sim_usb_stalled) {
+        cdc_used = packets * USB_PACKET >= cdc_used ? 0 : cdc_used - (uint32_t)packets * USB_PACKET;
+    }
+}
+
+uint32_t tud_cdc_write_available(void) {
+    cdc_drain();
+    return CFG_TUD_CDC_TX_BUFSIZE - cdc_used;
+}
+
+uint64_t sim_usb_wait_max(void) { return cdc_wait_max; }
+
+static void cdc_write(uint32_t n) {
+    uint64_t start = now_tk;
+    while (n && sim_usb_open) {
+        uint32_t room = tud_cdc_write_available();
+        if (room) {
+            uint32_t k = n < room ? n : room;
+            cdc_used += k;
+            n -= k;
+            cdc_room_tk = now_tk;
+        } else if (now_tk > cdc_room_tk + USB_TIMEOUT) {
+            break;
+        } else {
+            advance(now_tk + US(10));
+        }
+    }
+    if (now_tk - start > cdc_wait_max) {
+        cdc_wait_max = now_tk - start;
+    }
+}
+
 int sim_printf(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -91,6 +135,7 @@ int sim_printf(const char *fmt, ...) {
         logn++;
         partial_n = 0;
     }
+    cdc_write((uint32_t)n);
     return n;
 }
 
@@ -132,7 +177,7 @@ int getchar_timeout_us(uint32_t timeout_us) {
 }
 
 bool stdio_init_all(void) { return true; }
-bool stdio_usb_connected(void) { return true; }
+bool stdio_usb_connected(void) { return sim_usb_open; }
 
 // --- pads and external lines ----------------------------------------------------------
 typedef struct {
@@ -293,6 +338,7 @@ typedef struct {
     uint16_t cc[2], pend[2];
     uint64_t pend_from[2];
     uint64_t t0;
+    bool inv[2];
 } slice_t;
 static slice_t sl[NSLICES];
 static sim_pwm_hw_t pwm_regs;
@@ -311,7 +357,7 @@ static uint16_t sl_cc(const slice_t *s, int ch, uint64_t t) {
 
 static bool sl_level(const slice_t *s, int ch, uint64_t t) {
     uint32_t ctr = s->en ? (uint32_t)(((t - s->t0) * 16 / s->div) % (s->top + 1)) : 0;
-    return ctr < sl_cc(s, ch, t);
+    return (ctr < sl_cc(s, ch, t)) != s->inv[ch];
 }
 
 void pwm_init(uint slice, pwm_config *c, bool start) {
@@ -321,6 +367,8 @@ void pwm_init(uint slice, pwm_config *c, bool start) {
     s->div = c->div ? c->div : 16;
     s->en = start;
     s->t0 = now_tk;
+    s->inv[0] = (c->csr >> 2) & 1u;
+    s->inv[1] = (c->csr >> 3) & 1u;
     if (start) {
         pwm_regs.en |= 1u << slice;
     } else {
@@ -703,6 +751,7 @@ struct sim_uart {
     int n, head;
     uint64_t last_rx;
     uint32_t overruns, dropped;
+    uint64_t tx_free;           // when the last byte written so far has left the pin
 };
 uart_inst_t sim_uart0;
 
@@ -792,6 +841,39 @@ char uart_getc(uart_inst_t *uart) {
     uart->head = (uart->head + 1) % 32;
     uart->n--;
     return (char)b;
+}
+
+// Transmitter: 32-byte FIFO plus the shift register, emptied at the baud rate.
+static uint8_t *utx;
+static size_t utx_n, utx_cap;
+
+bool uart_is_writable(uart_inst_t *uart) {
+    double byte_tk = 10.0 * SIM_SYS_HZ / uart->baud;
+    return uart->tx_free <= now_tk || (double)(uart->tx_free - now_tk) <= 32.0 * byte_tk;
+}
+
+void uart_putc_raw(uart_inst_t *uart, char c) {
+    if (!uart->inited || pads[PIN_RC_TX].func != GPIO_FUNC_UART) {
+        sim_fault("UART0 transmit with the UART or its TX pad not set up");
+        return;
+    }
+    if (!uart_is_writable(uart)) {
+        sim_fault("uart_putc_raw on a full FIFO would block");
+    }
+    if (uart->tx_free < now_tk) {
+        uart->tx_free = now_tk;
+    }
+    uart->tx_free += 10ull * SIM_SYS_HZ / uart->baud;
+    if (utx_n == utx_cap) {
+        utx_cap = utx_cap ? utx_cap * 2 : 256;
+        utx = realloc(utx, utx_cap);
+    }
+    utx[utx_n++] = (uint8_t)c;
+}
+
+size_t sim_uart_tx(const uint8_t **data) {
+    *data = utx;
+    return utx_n;
 }
 
 void uart_set_irq_enables(uart_inst_t *uart, bool rx_has_data, bool tx_needs_data) {

@@ -24,6 +24,10 @@ int sim_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int getchar_timeout_us(uint32_t timeout_us);
 bool stdio_init_all(void);
 bool stdio_usb_connected(void);
+#ifndef CFG_TUD_CDC_TX_BUFSIZE
+#define CFG_TUD_CDC_TX_BUFSIZE 512      // as set in ../CMakeLists.txt
+#endif
+uint32_t tud_cdc_write_available(void);
 
 // --- time -------------------------------------------------------------------
 typedef uint64_t absolute_time_t;
@@ -83,6 +87,9 @@ static inline void pwm_config_set_clkdiv_int(pwm_config *c, uint div) { c->div =
 static inline void pwm_config_set_clkdiv(pwm_config *c, float div) {
     c->div = (uint32_t)(div * 16.0f);
 }
+static inline void pwm_config_set_output_polarity(pwm_config *c, bool a, bool b) {
+    c->csr = (a ? 1u << 2 : 0u) | (b ? 1u << 3 : 0u);       // A_INV, B_INV
+}
 static inline uint pwm_gpio_to_slice_num(uint gpio) { return (gpio >> 1) & 7u; }
 void pwm_init(uint slice, pwm_config *c, bool start);
 void pwm_set_gpio_level(uint gpio, uint16_t level);
@@ -119,6 +126,8 @@ void uart_set_hw_flow(uart_inst_t *uart, bool cts, bool rts);
 void uart_set_fifo_enabled(uart_inst_t *uart, bool enabled);
 bool uart_is_readable(uart_inst_t *uart);
 char uart_getc(uart_inst_t *uart);
+bool uart_is_writable(uart_inst_t *uart);
+void uart_putc_raw(uart_inst_t *uart, char c);
 void uart_set_irq_enables(uart_inst_t *uart, bool rx_has_data, bool tx_needs_data);
 
 // --- pio --------------------------------------------------------------------

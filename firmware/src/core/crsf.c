@@ -77,3 +77,16 @@ crsf_result_t crsf_parser_feed(crsf_parser_t *p, uint8_t byte, uint32_t now_us, 
     p->pos = 0;
     return handle_frame(p, out);
 }
+
+void crsf_battery_frame(uint8_t out[CRSF_BATTERY_FRAME_LEN], uint32_t mv, uint32_t ma) {
+    uint32_t dv = (mv + 50) / 100, da = (ma + 50) / 100;
+    memset(out, 0, CRSF_BATTERY_FRAME_LEN);
+    out[0] = CRSF_SYNC_FC;
+    out[1] = CRSF_BATTERY_FRAME_LEN - 2;
+    out[2] = CRSF_TYPE_BATTERY;
+    out[3] = (uint8_t)(dv >> 8);
+    out[4] = (uint8_t)dv;
+    out[5] = (uint8_t)(da >> 8);
+    out[6] = (uint8_t)da;
+    out[CRSF_BATTERY_FRAME_LEN - 1] = crsf_crc8(&out[2], CRSF_BATTERY_FRAME_LEN - 3);
+}

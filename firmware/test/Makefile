@@ -5,7 +5,8 @@
 CC      ?= cc
 CFLAGS  ?= -std=c11 -O1 -g -Wall -Wextra -Werror -Wconversion -Wno-sign-conversion
 CORE    := ../src/core
-SRCS    := test_core.c $(CORE)/rc.c $(CORE)/sbus.c $(CORE)/crsf.c $(CORE)/arming.c $(CORE)/mixer.c
+SRCS    := test_core.c $(CORE)/rc.c $(CORE)/sbus.c $(CORE)/crsf.c $(CORE)/arming.c $(CORE)/mixer.c \
+           $(CORE)/ahrs.c $(CORE)/acc_scale.c
 BUILD   := build
 
 .PHONY: test clean
@@ -14,7 +15,7 @@ test: $(BUILD)/test_core
 
 $(BUILD)/test_core: $(SRCS) $(wildcard $(CORE)/*.h)
 	mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -I$(CORE) -o $@ $(SRCS)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -I$(CORE) -o $@ $(SRCS) -lm
 
 clean:
 	rm -rf $(BUILD)

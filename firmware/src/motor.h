@@ -40,3 +40,9 @@ void motor_set_decay(motor_id_t m, int16_t cmd, bool slow_decay);
 void motor_coast(motor_id_t m);
 void motor_brake(motor_id_t m);
 void motor_coast_all(void);
+
+// Play a tone on a motor winding: one short forward and one short reverse pulse per period, so
+// the average torque is zero and the shaft barely moves. permille: width of each pulse, up to
+// 450. Ignored while disarmed. Call motor_tone_stop() before using motor_set() again.
+void motor_tone(motor_id_t m, uint32_t hz, uint16_t permille);
+void motor_tone_stop(motor_id_t m);

@@ -118,7 +118,8 @@ static struct {
     uint16_t ch[16];
     uint32_t period_us;
     double baud_scale;
-    uint64_t last_end;      // end of the last frame sent with the link up
+    uint64_t last_end;      // end of the last frame sent with the link up (PWM: of the CH1 pulse)
+    uint64_t ch2_end;       // PWM: end of the last CH2 pulse
     uint64_t first_end;
     uint32_t frames;
 } rx = {.period_us = 9000, .baud_scale = 1.0};
@@ -186,6 +187,8 @@ static uint64_t rx_send(uint64_t t, bool link) {
             sim_line(pin[i], t + US(rx.ch[i]), LINE_LOW);
             if (i == 0) {
                 end = t + US(rx.ch[i]);
+            } else {
+                rx.ch2_end = t + US(rx.ch[i]);
             }
         }
         t += US(rx.ch[i]) + US(50);
@@ -349,6 +352,79 @@ static void s_arm_and_drive(void) {
     BRIDGE(L, 0, 0, 0, 1000, "inside the deadband");
     EXPECT(sim_log_count("err 0") > 0 && !sim_log_find("WATCHDOG", 0, NULL), "receiver errors logged");
 }
+
+// --- stick to motor: a frame acts at once, not on the next 1 ms loop pass ----------------
+static void stick_latency(bool throttle) {
+    boot_armed();
+    rx.period_us += 130;            // slide the frames through every phase of the loop
+    double worst = -INFINITY, sum = 0;
+    const int n = 40;
+    for (int i = 0; i < n; i++) {
+        const bridge_ev_t *ev;
+        size_t before = sim_bridge_trace(&ev);
+        uint32_t sent = rx.frames;
+        uint16_t us = i % 2 ? 1800 : 1700;
+        sticks(throttle ? 1500 : us, throttle ? us : 1500, 1000);
+        while (rx.frames == sent) {
+            sim_run_ms(1);
+        }
+        // With PWM input the throttle is the second pulse of the receiver period.
+        uint64_t end = throttle && RC_PROTOCOL == RC_PROTOCOL_PWM ? rx.ch2_end : rx.last_end;
+        sim_run_until(end + MS(3));
+        size_t after = sim_bridge_trace(&ev);
+        EXPECT(after > before, "frame %d did not reach the motors within 3 ms", i);
+        if (after > before) {
+            // Slightly negative for SBUS: the last byte is complete before its stop bits end.
+            double d = ms_of(ev[before].tk) - ms_of(end);
+            sum += d;
+            worst = fmax(worst, d);
+        }
+    }
+    printf("    end of frame -> bridge: mean %.3f ms, worst %.3f ms\n", sum / n, worst);
+    EXPECT(worst < 0.25, "a frame took %.3f ms to reach the motors", worst);
+}
+static void s_stick_latency(void) { stick_latency(false); }
+static void s_throttle_latency(void) { stick_latency(true); }
+
+// --- a USB terminal that is open but stops reading must not hold up the control loop ------
+static void s_usb_stalled(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    sim_run_ms(1000);
+    EXPECT(sim_usb_wait_max() == 0, "a status line waited %.2f ms for a reading terminal",
+           ms_of(sim_usb_wait_max()));
+    sim_usb_stalled = true;
+    sim_run_ms(8000);
+    EXPECT(sim_usb_wait_max() == 0, "the control loop waited %.2f ms for a stalled terminal",
+           ms_of(sim_usb_wait_max()));
+    BRIDGE(0, 263, 0, 737, 0, "driving with a stalled terminal");
+    sim_usb_stalled = false;
+    uint64_t t = sim_now();
+    sim_run_ms(1500);
+    EXPECT(sim_log_find("VBAT", t, NULL), "status lines did not come back");
+}
+
+// --- CRSF: battery telemetry to the transmitter -------------------------------------------
+#if RC_PROTOCOL == RC_PROTOCOL_CRSF
+static void s_battery_telemetry(void) {
+    sim_vbat_mv = 7430;
+    sim_motor_ma[0] = 700;
+    sim_motor_ma[1] = 400;
+    boot_armed();
+    sim_run_ms(2000);
+    const uint8_t *d;
+    size_t n = sim_uart_tx(&d);
+    EXPECT(n % 12 == 0 && n / 12 >= 4 && n / 12 <= 6, "%zu telemetry bytes in 2.7 s", n);
+    for (size_t i = 0; i + 12 <= n; i += 12) {
+        const uint8_t *f = &d[i];
+        EXPECT(f[0] == 0xC8 && f[1] == 10 && f[2] == 0x08, "frame header %02X %02X %02X", f[0], f[1], f[2]);
+        EXPECT(crc8_dvb_s2(&f[2], 9) == f[11], "bad telemetry CRC");
+        EXPECT((f[3] << 8 | f[4]) == 74, "voltage %d, expected 74 (7.4 V)", f[3] << 8 | f[4]);
+        EXPECT((f[5] << 8 | f[6]) == 11, "current %d, expected 11 (1.1 A)", f[5] << 8 | f[6]);
+    }
+    EXPECT(sim_log_find("err 0", sim_now() - MS(250), NULL), "receive errors while sending");
+}
+#endif
 
 // --- BRINGUP 11.3: stick held at power-up -------------------------------------------------
 static void s_stick_held_at_power_up(void) {
@@ -705,13 +781,19 @@ static void s_rc_mode(void) {
         EXPECT(strstr(line, want), "throttle channel wrong: %s", line);
         int fps = 0;
         sscanf(line, "OK %d", &fps);
-        int expect = (int)(1000.0 / FRAME_MS);
+        // PWM input publishes a frame on each of its two pulses.
+        int expect = (int)((RC_PROTOCOL == RC_PROTOCOL_PWM ? 2000.0 : 1000.0) / FRAME_MS);
         EXPECT(abs(fps - expect) <= expect / 10 + 5, "frame rate %d, expected about %d", fps, expect);
     }
     EXPECT(!driven_between(0, sim_now()), "rc mode drove a motor");
     rx.tx_on = false;
     sim_run_ms(500);
     EXPECT(sim_log_find("LOST", sim_now() - MS(250), NULL), "rc mode does not show LOST");
+#if RC_PROTOCOL == RC_PROTOCOL_CRSF
+    const uint8_t *tx;
+    size_t n = sim_uart_tx(&tx);
+    EXPECT(n >= 60 && tx[2] == 0x08, "no battery telemetry in rc mode (%zu bytes)", n);
+#endif
 }
 #endif
 
@@ -754,6 +836,22 @@ static void s_imu_mode(void) {
         EXPECT(fabsf(temp - 31.5f) < 0.1f, "temperature %.1f, expected 31.5", temp);
         EXPECT(hz >= 940 && hz <= 980, "sample rate %d Hz", hz);
     }
+}
+
+// LSM6DSV16X fitted instead of the 32X: same ID, readings doubled.
+static void s_imu_mode_16g(void) {
+    sim_imu.acc_mg[0] = sim_imu.acc_mg[1] = 0;
+    sim_imu.acc_mg[2] = -2000;
+    sim_boot(fw);
+    sim_run_ms(1500);
+    const char *line = NULL;
+    EXPECT(sim_log_find("LSM6DSV16X", 0, NULL), "16 g part not reported");
+    EXPECT(sim_log_find("acc ", sim_now() - MS(150), &line), "no data line");
+    float ax = 0, ay = 0, az = 0, mag = 0;
+    if (line) {
+        sscanf(line, "acc %f %f %f mg |a| %f mg", &ax, &ay, &az, &mag);
+    }
+    EXPECT(fabsf(az + 1000) < 3 && fabsf(mag - 1000) < 3, "az %.0f |a| %.0f, expected -1000 1000", az, mag);
 }
 
 static void s_imu_missing(void) {
@@ -861,6 +959,17 @@ static void s_motor_mode(void) {
     sim_run_ms(100);
     BRIDGE(1, MOTOR_TEST_MAX_PERMILLE, 0, 1000 - MOTOR_TEST_MAX_PERMILLE, 0, "B at the duty limit");
 }
+
+static void s_motor_usb_closed(void) {
+    sim_boot(fw);
+    sim_run_ms(100);
+    sim_key('f');
+    sim_run_ms(100);
+    BRIDGE(0, 100, 0, 900, 0, "running before the port closes");
+    sim_usb_open = false;
+    sim_run_ms(20);
+    BRIDGE(0, 0, 0, 0, 1000, "USB port closed");
+}
 #endif
 
 #if HYPERION_MODE == HYPERION_MODE_THERMAL
@@ -911,6 +1020,259 @@ static void s_thermal_mode(void) {
     BRIDGE(1, 0, 0, 0, 1000, "after undervoltage abort");
     EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset during the thermal test");
 }
+
+// Nobody can press space once the port is closed: the stalled motor must not stay on.
+static void s_thermal_usb_closed(void) {
+    sim_vbat_mv = 7400;
+    sim_motor_ma[0] = 1450;
+    sim_boot(fw);
+    sim_run_ms(100);
+    sim_key('a');
+    sim_key('y');
+    sim_run_ms(1000);
+    BRIDGE(0, 1000, 0, 0, 0, "stall test running");
+    sim_usb_open = false;
+    sim_run_ms(20);
+    BRIDGE(0, 0, 0, 0, 1000, "USB port closed");
+}
+#endif
+
+#if HYPERION_MODE == HYPERION_MODE_DEMO
+static void demo_cmd(const char *s) {
+    while (*s) {
+        sim_key(*s++);
+    }
+    sim_key('\n');
+}
+
+// Keep sending a motor command the way the web page does.
+static void demo_hold(const char *cmd, int ms) {
+    for (int t = 0; t < ms; t += 50) {
+        demo_cmd(cmd);
+        sim_run_ms(50);
+    }
+}
+
+typedef struct {
+    float q[4], a[3], g[3], peak, vbat, ia, ib, mcu, imu;
+    int da, db;
+    unsigned flags;
+} demo_t;
+
+static demo_t demo_last(void) {
+    demo_t d = {0};
+    const char *line = NULL;
+    unsigned long ms;
+    EXPECT(sim_log_find("$T,", sim_now() - MS(15), &line), "no telemetry line");
+    if (line) {
+        int n = sscanf(line, "$T,%lu,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%d,%d,%f,%f,%u*",
+                       &ms, &d.q[0], &d.q[1], &d.q[2], &d.q[3], &d.a[0], &d.a[1], &d.a[2], &d.g[0],
+                       &d.g[1], &d.g[2], &d.peak, &d.vbat, &d.ia, &d.ib, &d.da, &d.db, &d.mcu,
+                       &d.imu, &d.flags);
+        EXPECT(n == 20, "telemetry line has %d of 20 fields: %s", n, line);
+    }
+    return d;
+}
+
+static void s_demo_telemetry(void) {
+    sim_vbat_mv = 6000;
+    sim_imu.acc_mg[0] = 0;
+    sim_imu.acc_mg[1] = 707;        // rolled 45 degrees about X
+    sim_imu.acc_mg[2] = 707;
+    sim_imu.gyro_dps[0] = 1.4;
+    sim_imu.gyro_dps[1] = 0;
+    sim_imu.gyro_dps[2] = -0.7;
+    sim_boot(fw);
+    sim_run_ms(6000);
+    demo_t d = demo_last();
+    EXPECT(fabsf(d.q[0] - 0.924f) < 0.02f && fabsf(d.q[1] - 0.383f) < 0.02f,
+           "45 deg roll gives q = %.3f %.3f %.3f %.3f", d.q[0], d.q[1], d.q[2], d.q[3]);
+    EXPECT(fabsf(d.g[0]) < 0.15f && fabsf(d.g[2]) < 0.15f, "gyro bias left: %.2f %.2f", d.g[0], d.g[2]);
+    EXPECT(fabsf(d.vbat - 6000) < 60, "VBAT %.0f mV, expected 6000", d.vbat);
+    EXPECT((d.flags & 0x0F) == 0x03, "flags 0x%02X, expected IMU ok + calibrated", d.flags);
+    float yaw0 = d.q[3];
+    sim_run_ms(5000);
+    d = demo_last();
+    EXPECT(fabsf(d.q[3] - yaw0) < 0.01f, "heading drifts while still: %.4f to %.4f", yaw0, d.q[3]);
+    EXPECT(sim_log_find("$H,hyperion-demo,1,70,9", 0, NULL), "no hello line with a ~960 Hz rate");
+    BRIDGE(0, 0, 0, 0, 1000, "no command yet");
+    BRIDGE(1, 0, 0, 0, 1000, "no command yet");
+}
+
+// LSM6DSV16X fitted instead of the 32X: same ID, readings doubled.
+static void s_demo_imu_16g(void) {
+    sim_vbat_mv = 6000;
+    sim_imu.acc_mg[0] = 0;
+    sim_imu.acc_mg[1] = 1414;
+    sim_imu.acc_mg[2] = 1414;
+    sim_imu.gyro_dps[0] = 1.4;
+    sim_imu.gyro_dps[1] = sim_imu.gyro_dps[2] = 0;
+    sim_boot(fw);
+    sim_run_ms(4000);
+    demo_t d = demo_last();
+    EXPECT((d.flags & 0x83) == 0x83, "flags 0x%02X, expected 16 g part + calibrated", d.flags);
+    EXPECT(fabsf(d.a[1] - 707) < 5 && fabsf(d.a[2] - 707) < 5, "acc %.0f %.0f, expected 707 707",
+           d.a[1], d.a[2]);
+    EXPECT(fabsf(d.q[0] - 0.924f) < 0.02f && fabsf(d.q[1] - 0.383f) < 0.02f, "attitude %.3f %.3f",
+           d.q[0], d.q[1]);
+    EXPECT(fabsf(d.g[0]) < 0.15f, "gyro bias left: %.2f", d.g[0]);
+}
+
+static void s_demo_rotation(void) {
+    sim_vbat_mv = 6000;
+    sim_imu.acc_mg[0] = sim_imu.acc_mg[1] = 0;
+    sim_imu.acc_mg[2] = 1000;
+    sim_imu.gyro_dps[0] = sim_imu.gyro_dps[1] = sim_imu.gyro_dps[2] = 0;
+    sim_boot(fw);
+    sim_run_ms(4000);
+    demo_t a = demo_last();
+    sim_imu.gyro_dps[2] = 90;       // one second at 90 deg/s about the vertical axis
+    sim_run_ms(1000);
+    sim_imu.gyro_dps[2] = 0;
+    sim_run_ms(100);
+    demo_t b = demo_last();
+    float deg = 2.0f * (atan2f(b.q[3], b.q[0]) - atan2f(a.q[3], a.q[0])) * 57.29578f;
+    EXPECT(fabsf(deg - 90) < 1.5f, "turned %.1f deg, expected 90", deg);
+}
+
+static void s_demo_motor(void) {
+    sim_vbat_mv = 6000;
+    sim_boot(fw);
+    sim_run_ms(2500);
+    demo_hold("M,0,500", 600);
+    BRIDGE(1, 500, 0, 500, 0, "M2 forward 50 %");
+    BRIDGE(0, 0, 0, 0, 1000, "M1 untouched");
+    demo_hold("M,0,-2000", 1000);
+    BRIDGE(1, 0, 1000, 0, 0, "M2 full reverse, command clamped");
+    demo_cmd("M,0,300,9x");         // malformed: ignored, does not feed the timeout either
+    sim_run_ms(DEMO_HOST_TIMEOUT_MS + 400);
+    BRIDGE(1, 0, 0, 0, 1000, "host went quiet");
+    demo_hold("M,0,800", 500);
+    demo_cmd("S");
+    sim_run_ms(5);
+    BRIDGE(1, 0, 0, 0, 1000, "stop command");
+}
+
+static void s_demo_note(void) {
+    sim_vbat_mv = 6000;
+    sim_boot(fw);
+    sim_run_ms(2500);
+    demo_cmd("N,1,440,200,300");
+    sim_run_ms(50);
+    BRIDGE(1, 200, 200, 0, 600, "M2 note: equal forward and reverse");
+    demo_cmd("N,0,1000,150,100");   // motor A spreads over two PWM slices
+    sim_run_ms(50);
+    BRIDGE(0, 150, 150, 0, 700, "M1 note");
+    sim_run_ms(400);
+    BRIDGE(0, 0, 0, 0, 1000, "M1 note over");
+    BRIDGE(1, 0, 0, 0, 1000, "M2 note over");
+    demo_hold("M,250,250", 500);
+    BRIDGE(0, 250, 0, 750, 0, "M1 drives normally after a note");
+    BRIDGE(1, 250, 0, 750, 0, "M2 drives normally after a note");
+    demo_cmd("N,1,100,5000,60000"); // limits: amplitude 400, 2 s
+    sim_run_ms(100);
+    BRIDGE(1, 400, 400, 0, 200, "note amplitude limit");
+    sim_run_ms(2000);
+    BRIDGE(1, 0, 0, 0, 1000, "note length limit");
+}
+
+static void s_demo_protection(void) {
+    sim_vbat_mv = 6000;
+    sim_boot(fw);
+    sim_run_ms(2500);
+    demo_hold("M,0,600", 500);
+    sim_motor_ma[1] = 1450;
+    demo_hold("M,0,600", DEMO_STALL_MS + 500);
+    BRIDGE(1, 0, 0, 0, 1000, "stalled motor is cut");
+    EXPECT(demo_last().flags & 8, "stall flag missing");
+    sim_motor_ma[1] = 0;
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 0, 0, 0, 1000, "stays off until zero is commanded");
+    demo_hold("M,0,0", 100);
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 600, 0, 400, 0, "runs again after zero");
+    sim_vbat_mv = 4000;
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 0, 0, 0, 1000, "low battery");
+    EXPECT(demo_last().flags & 4, "low battery flag missing");
+    demo_cmd("N,1,440,200,500");
+    sim_run_ms(50);
+    BRIDGE(1, 0, 0, 0, 1000, "no notes on a low battery");
+    sim_vbat_mv = 6000;
+    demo_hold("M,0,0", 500);
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 600, 0, 400, 0, "runs again on a good battery");
+    EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset in demo mode");
+}
+
+// Battery first, page later: the board must not sit waiting for a terminal.
+static void s_demo_boot_without_usb(void) {
+    sim_vbat_mv = 6000;
+    sim_usb_open = false;
+    sim_boot(fw);
+    sim_run_ms(1000);
+    uint64_t first = sim_log_find("$T,", 0, NULL);
+    printf("    reset -> first telemetry: %.0f ms\n", first ? ms_of(first) : -1.0);
+    EXPECT(first && ms_of(first) < 100, "no telemetry within 100 ms of reset");
+    EXPECT((demo_last().flags & 0x03) == 0x03, "gyro not calibrated 1 s after reset");
+}
+
+static void s_demo_usb_closed(void) {
+    sim_vbat_mv = 6000;
+    sim_boot(fw);
+    sim_run_ms(2500);
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 600, 0, 400, 0, "running before the port closes");
+    sim_usb_open = false;
+    demo_hold("M,0,600", 300);      // commands still in the buffer must not keep it running
+    BRIDGE(1, 0, 0, 0, 1000, "USB port closed");
+}
+
+// Browser tab open but not reading: motors stay in control, telemetry comes back later.
+static void s_demo_usb_stalled(void) {
+    sim_vbat_mv = 6000;
+    sim_boot(fw);
+    sim_run_ms(2500);
+    EXPECT(sim_usb_wait_max() == 0, "telemetry held up the loop for %.2f ms", ms_of(sim_usb_wait_max()));
+    sim_usb_stalled = true;
+    demo_hold("M,0,600", 1000);
+    BRIDGE(1, 600, 0, 400, 0, "commands still work");
+    demo_cmd("S");
+    sim_run_ms(5);
+    BRIDGE(1, 0, 0, 0, 1000, "stop still works");
+    EXPECT(sim_usb_wait_max() == 0, "a stalled host held up the loop for %.2f ms", ms_of(sim_usb_wait_max()));
+    sim_usb_stalled = false;
+    sim_run_ms(100);
+    demo_last();
+}
+
+static void s_demo_no_imu(void) {
+    sim_vbat_mv = 6000;
+    sim_imu.fitted = false;
+    sim_boot(fw);
+    sim_run_ms(4000);
+    EXPECT(!(demo_last().flags & 1), "IMU reported although it is missing");
+    demo_hold("M,0,400", 500);
+    BRIDGE(1, 400, 0, 600, 0, "motor works without the IMU");
+    // The IMU is retried once per second. A retry must not hold up the motor ramp.
+    const bridge_ev_t *ev;
+    size_t from = sim_bridge_trace(&ev);
+    for (int i = 0; i < 4; i++) {
+        demo_hold(i % 2 ? "M,0,1000" : "M,0,-1000", 700);
+    }
+    size_t to = sim_bridge_trace(&ev);
+    int last = 400, jump = 0;
+    for (size_t i = from; i < to; i++) {
+        if (ev[i].motor == 1) {
+            int duty = ev[i].b.fwd - ev[i].b.rev;
+            jump = abs(duty - last) > jump ? abs(duty - last) : jump;
+            last = duty;
+        }
+    }
+    printf("    largest duty step while retrying the IMU: %d permille\n", jump);
+    EXPECT(to > from + 100 && jump <= 3 * DEMO_SLEW_PERMILLE_PER_MS, "duty jumped by %d permille", jump);
+    EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset without the IMU");
+}
 #endif
 
 // --- runner -------------------------------------------------------------------------------------------------
@@ -925,6 +1287,12 @@ static const scenario_t scenarios[] = {
     S(s_boot_no_transmitter),
     S(s_no_receiver),
     S(s_arm_and_drive),
+    S(s_stick_latency),
+    S(s_throttle_latency),
+    S(s_usb_stalled),
+#if RC_PROTOCOL == RC_PROTOCOL_CRSF
+    S(s_battery_telemetry),
+#endif
     S(s_stick_held_at_power_up),
 #if HAVE_WEAPON
     S(s_weapon_output),
@@ -958,6 +1326,7 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_IMU
     S(s_imu_mode),
+    S(s_imu_mode_16g),
     S(s_imu_missing),
     S(s_imu_slow_reset),
 #endif
@@ -969,9 +1338,23 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_MOTOR
     S(s_motor_mode),
+    S(s_motor_usb_closed),
 #endif
 #if HYPERION_MODE == HYPERION_MODE_THERMAL
     S(s_thermal_mode),
+    S(s_thermal_usb_closed),
+#endif
+#if HYPERION_MODE == HYPERION_MODE_DEMO
+    S(s_demo_telemetry),
+    S(s_demo_imu_16g),
+    S(s_demo_rotation),
+    S(s_demo_motor),
+    S(s_demo_note),
+    S(s_demo_protection),
+    S(s_demo_boot_without_usb),
+    S(s_demo_usb_closed),
+    S(s_demo_usb_stalled),
+    S(s_demo_no_imu),
 #endif
 };
 

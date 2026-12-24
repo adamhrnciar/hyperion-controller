@@ -70,7 +70,9 @@ bool imu_init(void) {
     gpio_set_function(PIN_IMU_SCK, GPIO_FUNC_SPI);
     gpio_set_function(PIN_IMU_MOSI, GPIO_FUNC_SPI);
 
-    sleep_ms(10);   // boot time after power-up
+    if (to_ms_since_boot(get_absolute_time()) < 10) {
+        sleep_ms(10);   // boot time after power-up; a later retry must not stall the caller
+    }
 
     if (imu_who_am_i() != LSM6DSV32X_WHO_AM_I_VALUE) {
         return false;

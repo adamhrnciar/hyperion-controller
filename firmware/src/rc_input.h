@@ -20,12 +20,19 @@ const char *rc_input_protocol_name(void);
 // Copy the newest frame. Returns false if no frame has arrived since boot.
 // *age_ms is the time since that frame was received.
 bool rc_input_latest(rc_frame_t *out, uint32_t *age_ms);
+// True when a frame has arrived since the last rc_input_latest() call.
+bool rc_input_fresh(void);
 void rc_input_stats(rc_stats_t *out);
 
-// Backend interface.
-void rc_input_publish(const rc_frame_t *f);
+// Battery voltage and motor current to the transmitter. Never waits. Only CRSF has a way back;
+// with SBUS and PWM input this does nothing.
+void rc_input_send_battery(uint32_t vbat_mv, uint32_t motor_ma);
+
+// Backend interface. received_us: when the oldest data in the frame arrived (time_us_64()).
+void rc_input_publish(const rc_frame_t *f, uint64_t received_us);
 void rc_input_count_errors(uint32_t errors_total);
 
 void sbus_rx_init(void);
 void crsf_rx_init(void);
+void crsf_send_battery(uint32_t vbat_mv, uint32_t motor_ma);
 void rc_pwm_init(void);

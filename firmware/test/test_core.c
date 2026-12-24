@@ -2,9 +2,12 @@
 // Host unit tests for the portable code in src/core (no Pico SDK needed).
 // Run: make -C firmware/test
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "acc_scale.h"
+#include "ahrs.h"
 #include "arming.h"
 #include "crsf.h"
 #include "mixer.h"
@@ -366,13 +369,179 @@ static void test_arming_resume(void) {
     CHECK(arming_update(&a, &in, 0x00000100u) == ARM_ARMED);
 }
 
+static void test_crsf_battery(void) {
+    // Worked out by hand: 7.43 V rounds to 74 = 0x004A, 1.26 A to 13 = 0x000D.
+    static const uint8_t want[11] = {0xC8, 10, 0x08, 0x00, 0x4A, 0x00, 0x0D, 0, 0, 0, 0};
+    uint8_t f[CRSF_BATTERY_FRAME_LEN];
+    crsf_battery_frame(f, 7430, 1260);
+    CHECK(memcmp(f, want, sizeof(want)) == 0);
+    CHECK(crsf_crc8(&f[2], 10) == 0);       // a CRC over data plus its CRC is zero
+    crsf_battery_frame(f, 25600, 0);
+    CHECK(f[3] == 0x01 && f[4] == 0x00);    // big-endian
+
+    // Our own parser accepts the frame and does not take it for channels.
+    crsf_parser_t p;
+    rc_frame_t out;
+    uint32_t t = 0;
+    crsf_parser_init(&p);
+    CHECK(feed_crsf(&p, f, sizeof(f), &t, &out) == CRSF_NONE);
+    CHECK(p.frames == 1 && p.errors == 0);
+}
+
+// --- orientation filter ---------------------------------------------------------------------
+#define IMU_DT (1.0f / 960.0f)
+
+// World "up" in sensor axes according to the filter: what a perfect accelerometer reads at rest.
+static void ahrs_up(const ahrs_t *a, float up[3]) {
+    const float *q = a->q;
+    up[0] = 2.0f * (q[1] * q[3] - q[0] * q[2]);
+    up[1] = 2.0f * (q[2] * q[3] + q[0] * q[1]);
+    up[2] = 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2]);
+}
+
+static float tilt_error_deg(const ahrs_t *a, const float acc[3]) {
+    float up[3];
+    ahrs_up(a, up);
+    float cx = up[1] * acc[2] - up[2] * acc[1], cy = up[2] * acc[0] - up[0] * acc[2],
+          cz = up[0] * acc[1] - up[1] * acc[0];
+    float dot = up[0] * acc[0] + up[1] * acc[1] + up[2] * acc[2];
+    return atan2f(sqrtf(cx * cx + cy * cy + cz * cz), dot) * 57.29578f;
+}
+
+static float yaw_deg(const ahrs_t *a) {
+    const float *q = a->q;
+    return atan2f(2.0f * (q[0] * q[3] + q[1] * q[2]), 1.0f - 2.0f * (q[2] * q[2] + q[3] * q[3])) *
+           57.29578f;
+}
+
+static void run_ahrs(ahrs_t *a, float ax, float ay, float az, float gx, float gy, float gz,
+                     float seconds) {
+    const float acc[3] = {ax, ay, az}, gyro[3] = {gx, gy, gz};
+    int n = (int)lroundf(seconds / IMU_DT);
+    for (int i = 0; i < n; i++) {
+        ahrs_update(a, acc, gyro, IMU_DT);
+    }
+}
+
+static void test_ahrs_levelling(void) {
+    // From any resting position, exactly upside down included, level within the first second.
+    static const float rest[][3] = {{0, 0, 1}, {0, 0.7071f, 0.7071f}, {1, 0, 0}, {0, -1, 0},
+                                    {0.6f, 0, -0.8f}, {0, 0.05f, -0.99875f}, {0, 0, -1}};
+    for (size_t i = 0; i < sizeof(rest) / sizeof(rest[0]); i++) {
+        ahrs_t a;
+        ahrs_init(&a);
+        run_ahrs(&a, rest[i][0], rest[i][1], rest[i][2], 0, 0, 0, 1.0f);
+        CHECK(tilt_error_deg(&a, rest[i]) < 2.0f);
+        float n = 0;
+        for (int k = 0; k < 4; k++) {
+            n += a.q[k] * a.q[k];
+        }
+        CHECK(fabsf(n - 1.0f) < 1e-4f);
+    }
+    // Known direction: +45 degrees about X puts gravity on +Y and +Z.
+    ahrs_t a;
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0.7071f, 0.7071f, 0, 0, 0, 3.0f);
+    CHECK(fabsf(a.q[0] - 0.9239f) < 0.005f && fabsf(a.q[1] - 0.3827f) < 0.005f);
+}
+
+static void test_ahrs_bias(void) {
+    ahrs_t a;
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0, 1, 1.4f, -0.7f, 2.5f, 0.4f);
+    CHECK(!a.bias_ok);                      // the first still window is 0.5 s
+    run_ahrs(&a, 0, 0, 1, 1.4f, -0.7f, 2.5f, 0.2f);
+    CHECK(a.bias_ok && a.still);
+    CHECK(fabsf(a.bias_dps[0] - 1.4f) < 0.01f && fabsf(a.bias_dps[1] + 0.7f) < 0.01f &&
+          fabsf(a.bias_dps[2] - 2.5f) < 0.01f);
+    float yaw = yaw_deg(&a);
+    run_ahrs(&a, 0, 0, 1, 1.4f, -0.7f, 2.5f, 20.0f);
+    CHECK(fabsf(yaw_deg(&a) - yaw) < 0.2f);  // 50 degrees without the correction
+    // The bias moves with temperature: follow it.
+    run_ahrs(&a, 0, 0, 1, 1.4f, -0.7f, 3.0f, 10.0f);
+    CHECK(fabsf(a.bias_dps[2] - 3.0f) < 0.01f);
+    // Real rotation is not bias: neither a steady spin nor a shaking hand.
+    run_ahrs(&a, 0, 0, 1, 1.4f, -0.7f, 60.0f, 2.0f);
+    CHECK(!a.still && fabsf(a.bias_dps[2] - 3.0f) < 0.01f);
+    for (int i = 0; i < 20; i++) {
+        run_ahrs(&a, 0, 0, 1, i % 2 ? 8.0f : -5.0f, 0, 3.0f, 0.1f);
+    }
+    CHECK(!a.still && fabsf(a.bias_dps[0] - 1.4f) < 0.05f);
+}
+
+static void test_ahrs_rotation(void) {
+    ahrs_t a;
+    // Heading: a quarter turn about the vertical axis, right way up.
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 2.0f);
+    float yaw = yaw_deg(&a);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 90, 1.0f);
+    CHECK(fabsf(yaw_deg(&a) - yaw - 90.0f) < 0.5f);
+
+    // Tilt by gyro alone: 90 degrees about X in 0.1 s while the accelerometer is outside its gate.
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 2.0f);
+    run_ahrs(&a, 0, 0, 3, 900, 0, 0, 0.1f);
+    const float side[3] = {0, 1, 0};
+    CHECK(tilt_error_deg(&a, side) < 1.0f);
+
+    // A sideways 3 g push must not tilt the estimate; at rest gravity pulls a wrong tilt back.
+    ahrs_init(&a);
+    const float flat[3] = {0, 0, 1};
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 2.0f);
+    run_ahrs(&a, 3, 0, 1, 0, 0, 0, 1.0f);
+    CHECK(tilt_error_deg(&a, flat) < 0.5f);
+    run_ahrs(&a, 0, 0, 0, 200, 0, 0, 0.1f);     // free fall, 20 degrees turned
+    CHECK(fabsf(tilt_error_deg(&a, flat) - 20.0f) < 0.5f);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 6.0f);
+    CHECK(tilt_error_deg(&a, flat) < 0.5f);
+}
+
+// --- accelerometer variant ---------------------------------------------------------------------
+static bool run_scale(acc_scale_t *s, float ax, float ay, float az, float gz, int n) {
+    const float acc[3] = {ax, ay, az}, gyro[3] = {0, 0, gz};
+    bool changed = false;
+    for (int i = 0; i < n; i++) {
+        changed = acc_scale_update(s, acc, gyro) || changed;
+    }
+    return changed;
+}
+
+static void test_acc_scale(void) {
+    acc_scale_t s;
+    acc_scale_init(&s);
+    CHECK(!run_scale(&s, 0, 0, 1, 0, 1000) && s.scale == 1.0f);          // 32X
+    acc_scale_init(&s);
+    CHECK(!run_scale(&s, 0, 0, -2, 0, 200) && s.scale == 1.0f);          // too early
+    CHECK(run_scale(&s, 0, 0, -2, 0, 100) && s.scale == 0.5f);           // 16X, upside down
+    CHECK(!run_scale(&s, 1.414f, 0, 1.414f, 0, 1000) && s.scale == 0.5f);
+    CHECK(!run_scale(&s, 0, 0, 3, 0, 1000) && s.scale == 0.5f);          // steady push: no verdict
+    // 2 g while moving is no proof: vibration, or a spin.
+    acc_scale_init(&s);
+    for (int i = 0; i < 1000; i++) {
+        run_scale(&s, 0, 0, i % 2 ? 2.15f : 1.85f, 0, 1);
+    }
+    CHECK(s.scale == 1.0f);
+    for (int i = 0; i < 1000; i++) {
+        run_scale(&s, 0, 0, 2, i % 2 ? 5.0f : 0.0f, 1);
+    }
+    CHECK(s.scale == 1.0f);
+    CHECK(!run_scale(&s, 0, 0, 2, 200, 1000) && s.scale == 1.0f);        // steady spin
+    CHECK(run_scale(&s, 0, 0, 2, 0, 500) && s.scale == 0.5f);            // settles once at rest
+}
+
 int main(void) {
     test_unpack_and_scale();
     test_sbus();
     test_crsf();
+    test_crsf_battery();
     test_mixer();
     test_arming();
     test_arming_resume();
+    test_ahrs_levelling();
+    test_ahrs_bias();
+    test_ahrs_rotation();
+    test_acc_scale();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

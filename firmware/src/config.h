@@ -14,6 +14,7 @@
 #define HYPERION_MODE_MOTOR     5   // interactive single-channel motor test over USB
 #define HYPERION_MODE_FAILSAFE  6   // drive firmware with verbose arming/failsafe log
 #define HYPERION_MODE_THERMAL   7   // DRV8231A stall test, logs time to thermal shutdown
+#define HYPERION_MODE_DEMO      8   // USB telemetry and motor control for the web page in demo/
 
 #ifndef HYPERION_MODE
 #define HYPERION_MODE HYPERION_MODE_BLINK
@@ -145,6 +146,32 @@
 // Abort if the supply sags below this (bench supply in current limit, flat pack).
 #ifndef THERMAL_TEST_MIN_VBAT_MV
 #define THERMAL_TEST_MIN_VBAT_MV 5500
+#endif
+
+// --- Demo mode -------------------------------------------------------------------
+#ifndef DEMO_MAX_PERMILLE
+#define DEMO_MAX_PERMILLE       1000
+#endif
+// Motors stop when the host sends no motor command for this long.
+#ifndef DEMO_HOST_TIMEOUT_MS
+#define DEMO_HOST_TIMEOUT_MS    400
+#endif
+#ifndef DEMO_SLEW_PERMILLE_PER_MS
+#define DEMO_SLEW_PERMILLE_PER_MS 3     // 0 to 100 % in about 0.33 s
+#endif
+// 4x AA is 4.8 to 6.4 V. The DRV8231A itself cuts out at 4.2 V.
+#ifndef DEMO_VBAT_MIN_MV
+#define DEMO_VBAT_MIN_MV        4350
+#endif
+#ifndef DEMO_VBAT_OK_MV
+#define DEMO_VBAT_OK_MV         4600
+#endif
+// A small motor held near the 1.47 A limit overheats: cut it after DEMO_STALL_MS.
+#ifndef DEMO_STALL_MA
+#define DEMO_STALL_MA           1100
+#endif
+#ifndef DEMO_STALL_MS
+#define DEMO_STALL_MS           1500
 #endif
 
 // IMU SPI clock (LSM6DSV32X max 10 MHz).

@@ -33,6 +33,9 @@ void sim_at(uint64_t tk, sim_event_fn fn, void *arg);
 
 // --- console ----------------------------------------------------------------
 extern bool sim_echo;                   // print the firmware log while it runs
+extern bool sim_usb_open;               // a terminal has the USB port open (default true)
+extern bool sim_usb_stalled;            // port open, but the host has stopped reading
+uint64_t sim_usb_wait_max(void);        // longest time (ticks) one printf waited for the host
 void sim_key(int c);                    // key typed on the USB console
 // Time (ticks) of the first log line at or after `after` that contains `needle`, 0 if none.
 uint64_t sim_log_find(const char *needle, uint64_t after, const char **line);
@@ -46,6 +49,9 @@ uint64_t sim_line_uart(uint32_t pin, uint64_t tk, const uint8_t *data, size_t le
                        bool even_parity, int stop_bits, bool inverted);
 // Bytes delivered to the UART0 receiver (CRSF); the model checks pin mux and baud rate.
 uint64_t sim_uart_rx(uint64_t tk, const uint8_t *data, size_t len, double baud);
+
+// Bytes the firmware sent from UART0 on the RC_TX pad.
+size_t sim_uart_tx(const uint8_t **data);
 
 // --- observation ------------------------------------------------------------
 // H-bridge state over one PWM period, in permille of the period.

@@ -137,3 +137,43 @@ void motor_coast_all(void) {
         motor_coast((motor_id_t)m);
     }
 }
+
+// Reload the PWM slices of one motor with both inputs low, then start them in phase.
+static void start_slices(motor_id_t m, uint32_t clkdiv, uint16_t top, bool invert_in2,
+                         uint16_t in1, uint16_t in2) {
+    uint s1 = pwm_gpio_to_slice_num(motors[m].in1);
+    uint s2 = pwm_gpio_to_slice_num(motors[m].in2);
+    pwm_config cfg = pwm_get_default_config();
+    pwm_config_set_wrap(&cfg, top);
+    pwm_config_set_clkdiv_int(&cfg, clkdiv);
+    // IN2 is channel B of its slice on both motors.
+    pwm_config_set_output_polarity(&cfg, false, invert_in2);
+    pwm_init(s1, &cfg, false);
+    if (s2 != s1) {
+        pwm_init(s2, &cfg, false);
+    }
+    set_levels(m, in1, in2);
+    pwm_set_mask_enabled(pwm_hw->en | (1u << s1) | (1u << s2));
+}
+
+void motor_tone(motor_id_t m, uint32_t hz, uint16_t permille) {
+    if (!armed || hz == 0) {
+        return;
+    }
+    if (permille > 450) {
+        permille = 450;
+    }
+    uint32_t clk = clock_get_hz(clk_sys);
+    uint32_t div = clk / (hz * 65000u) + 1;
+    if (div > 255) {
+        return;
+    }
+    uint32_t period = clk / div / hz;
+    uint32_t on = period * permille / 1000;
+    // IN1 is high at the start of the period; inverted IN2 is high at its end.
+    start_slices(m, div, (uint16_t)(period - 1), true, (uint16_t)on, (uint16_t)(period - on));
+}
+
+void motor_tone_stop(motor_id_t m) {
+    start_slices(m, 1, pwm_top, false, 0, 0);
+}

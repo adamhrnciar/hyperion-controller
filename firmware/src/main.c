@@ -6,6 +6,7 @@
 
 #include "bringup.h"
 #include "config.h"
+#include "demo.h"
 #include "drive.h"
 #include "led.h"
 #include "motor.h"
@@ -26,6 +27,7 @@ static const char *mode_name(void) {
     case HYPERION_MODE_MOTOR:    return "motor";
     case HYPERION_MODE_FAILSAFE: return "failsafe";
     case HYPERION_MODE_THERMAL:  return "thermal";
+    case HYPERION_MODE_DEMO:     return "demo";
     }
     return "?";
 }
@@ -40,8 +42,9 @@ int main(void) {
     bool watchdog_reset = watchdog_enable_caused_reboot();
     watchdog_enable(WATCHDOG_MS, true);
 
-    // Bring-up modes wait up to 2 s for a USB terminal so the banner is not lost.
-    if (HYPERION_MODE != HYPERION_MODE_DRIVE) {
+    // Bring-up modes wait up to 2 s for a USB terminal so the banner is not lost. The demo
+    // repeats its hello line instead.
+    if (HYPERION_MODE != HYPERION_MODE_DRIVE && HYPERION_MODE != HYPERION_MODE_DEMO) {
         for (int i = 0; i < 2000 && !stdio_usb_connected(); i++) {
             watchdog_update();
             sleep_ms(1);
@@ -67,6 +70,7 @@ int main(void) {
     case HYPERION_MODE_IMU:     mode_imu();     break;
     case HYPERION_MODE_MOTOR:   mode_motor();   break;
     case HYPERION_MODE_THERMAL: mode_thermal(); break;
+    case HYPERION_MODE_DEMO:    mode_demo();    break;
     }
     return 0;
 }

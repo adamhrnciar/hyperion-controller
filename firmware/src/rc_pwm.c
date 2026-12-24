@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Servo-pulse (PWM) receiver input: CH1 on the RC_RX pad, CH2 on the RC_TX pad.
-// Pulse widths are timed with GPIO edge interrupts. A frame is published on
-// every CH1 pulse; a channel with no valid pulse for RC_TIMEOUT_MS is
-// reported as failsafe, so a dead CH2 wire also stops the robot.
-// Unused channels read 1500 us.
+// Pulse widths are timed with GPIO edge interrupts. Every pulse publishes a frame, so neither
+// stick waits for the other channel (two frames per receiver period). The frame is as old as its
+// older pulse: when one wire dies, the link times out RC_TIMEOUT_MS after that channel's last
+// pulse. Nothing is published before both channels have been seen. Unused channels read 1500 us.
 
 #include "rc_input.h"
 
-#include "config.h"
 #include "pins.h"
 
 #include "hardware/gpio.h"
@@ -16,13 +15,11 @@
 #define PWM_CHANNELS        2
 #define PWM_MIN_US          800
 #define PWM_MAX_US          2200
-#define PWM_CH_TIMEOUT_US   (RC_TIMEOUT_MS * 1000u)
 
 static const uint pwm_pins[PWM_CHANNELS] = {PIN_RC_RX, PIN_RC_TX};
 static uint32_t rise_us[PWM_CHANNELS];
 static uint64_t good_us[PWM_CHANNELS];   // 64-bit: must not wrap while a channel is dead
-static uint16_t width_us[PWM_CHANNELS];
-static bool seen[PWM_CHANNELS];
+static uint16_t width_us[PWM_CHANNELS];  // 0 = no pulse since boot
 static uint32_t errors;
 
 static void rc_pwm_edge(uint gpio, uint32_t events) {
@@ -44,22 +41,14 @@ static void rc_pwm_edge(uint gpio, uint32_t events) {
     }
     width_us[ch] = (uint16_t)w;
     good_us[ch] = now64;
-    seen[ch] = true;
-
-    if (ch != 0) {
+    if (width_us[0] == 0 || width_us[1] == 0) {
         return;
     }
     rc_frame_t f = {.count = PWM_CHANNELS};
     for (int i = 0; i < RC_MAX_CHANNELS; i++) {
-        f.us[i] = RC_CENTER_US;
+        f.us[i] = i < PWM_CHANNELS ? width_us[i] : RC_CENTER_US;
     }
-    for (int i = 0; i < PWM_CHANNELS; i++) {
-        f.us[i] = width_us[i];
-        if (!seen[i] || now64 - good_us[i] > PWM_CH_TIMEOUT_US) {
-            f.failsafe = true;
-        }
-    }
-    rc_input_publish(&f);
+    rc_input_publish(&f, good_us[0] < good_us[1] ? good_us[0] : good_us[1]);
 }
 
 void rc_pwm_init(void) {

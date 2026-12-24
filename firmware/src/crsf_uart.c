@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // CRSF on UART0 (RC_TX = GPIO0, RC_RX = GPIO1), 420000 baud 8N1, decoded in the UART IRQ.
-// TX is configured for later telemetry but nothing is sent yet.
+// TX sends battery telemetry to the receiver, which passes it on to the transmitter.
 
 #include "rc_input.h"
 
@@ -22,10 +22,20 @@ static void crsf_uart_irq(void) {
         uint8_t b = (uint8_t)uart_getc(CRSF_UART);
         rc_frame_t f;
         if (crsf_parser_feed(&parser, b, time_us_32(), &f) == CRSF_GOT_RC) {
-            rc_input_publish(&f);
+            rc_input_publish(&f, time_us_64());
         }
     }
     rc_input_count_errors(parser.errors);
+}
+
+// One 12-byte frame takes 0.3 ms on the wire. At a few frames per second the 32-byte FIFO is
+// always empty here, so this only fills the FIFO and returns.
+void crsf_send_battery(uint32_t vbat_mv, uint32_t motor_ma) {
+    uint8_t frame[CRSF_BATTERY_FRAME_LEN];
+    crsf_battery_frame(frame, vbat_mv, motor_ma);
+    for (int i = 0; i < CRSF_BATTERY_FRAME_LEN && uart_is_writable(CRSF_UART); i++) {
+        uart_putc_raw(CRSF_UART, (char)frame[i]);
+    }
 }
 
 void crsf_rx_init(void) {
