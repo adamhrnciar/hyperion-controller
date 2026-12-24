@@ -23,7 +23,7 @@ verified on hardware.**
 | PCB design | v1.2 done: DRC and schematic parity clean, [pre-order review](docs/v1.2-preorder-review-2026-11-13.md) |
 | Boards | Sponsored by PCBWay and CircuitNinja. Bare v1.2 PCBs have arrived; 4 assembled boards are on order from PCBWay |
 | Bring-up | Planned for January 2027, following [firmware/BRINGUP.md](firmware/BRINGUP.md) |
-| Firmware | Builds for all 9 modes. 129 host unit checks and the board simulator pass. Not yet run on a board |
+| Firmware | Builds for all 9 modes. 138 host unit checks and the board simulator pass. Not yet run on a board |
 | Test jig | 3D-printed pogo-pin jig designed in FreeCAD ([hardware/jig](hardware/jig)); pin-hole sizes tuned with test prints |
 
 ## Block diagram
@@ -109,7 +109,7 @@ Flash a `.uf2` over USB with the BOOT pad shorted at power-up (UF2 bootloader), 
 ## Testing without hardware
 
 ```sh
-make -C firmware/test     # host unit tests: SBUS/CRSF parsers, arming/failsafe, mixer, attitude (129 checks)
+make -C firmware/test     # host unit tests: SBUS/CRSF parsers, arming/failsafe, mixer, attitude (138 checks)
 make -C firmware/sim      # unchanged firmware on a model of the board (needs pioasm from the build)
 build/failsafe_sbus -v dropout   # run one scenario with the firmware console (inside firmware/sim)
 ```

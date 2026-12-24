@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Servo-pulse (PWM) receiver input: CH1 on the RC_RX pad, CH2 on the RC_TX pad.
-// Pulse widths are timed with GPIO edge interrupts. Every pulse publishes a frame, so neither
-// stick waits for the other channel (two frames per receiver period). The frame is as old as its
-// older pulse: when one wire dies, the link times out RC_TIMEOUT_MS after that channel's last
-// pulse. Nothing is published before both channels have been seen. Unused channels read 1500 us.
+// Pulse widths are timed with GPIO edge interrupts. Every pulse updates the frame, so neither
+// stick waits for the other channel. The frame is as old as its oldest channel: one dead wire
+// stops the robot RC_TIMEOUT_MS after the last pulse on it. There is no frame before both
+// channels have been seen. CH1 pulses count as frames in the statistics.
+// Unused channels read 1500 us.
 
 #include "rc_input.h"
 
+#include <stdlib.h>
+
+#include "config.h"
 #include "pins.h"
 
 #include "hardware/gpio.h"
@@ -20,7 +24,25 @@ static const uint pwm_pins[PWM_CHANNELS] = {PIN_RC_RX, PIN_RC_TX};
 static uint32_t rise_us[PWM_CHANNELS];
 static uint64_t good_us[PWM_CHANNELS];   // 64-bit: must not wrap while a channel is dead
 static uint16_t width_us[PWM_CHANNELS];  // 0 = no pulse since boot
+static int8_t jump_dir[PWM_CHANNELS];    // direction of an unconfirmed jump, 0 = none
+static uint64_t jump_us[PWM_CHANNELS];
 static uint32_t errors;
+
+// Protection against pulses cut short by a breaking wire, see RC_PWM_CONFIRM_US.
+// A pulse at centre stops the channel and is never delayed.
+static bool pulse_confirmed(int ch, uint16_t w, uint64_t now64) {
+    int delta = (int)w - width_us[ch];
+    if (RC_PWM_CONFIRM_US == 0 || width_us[ch] == 0 ||
+        abs(delta) <= RC_PWM_CONFIRM_US || abs((int)w - RC_CENTER_US) <= RC_DEADBAND_US) {
+        jump_dir[ch] = 0;
+        return true;
+    }
+    int8_t dir = delta < 0 ? -1 : 1;
+    bool second = jump_dir[ch] == dir && now64 - jump_us[ch] <= RC_TIMEOUT_MS * 1000u;
+    jump_dir[ch] = second ? 0 : dir;
+    jump_us[ch] = now64;
+    return second;
+}
 
 static void rc_pwm_edge(uint gpio, uint32_t events) {
     uint64_t now64 = time_us_64();
@@ -39,6 +61,9 @@ static void rc_pwm_edge(uint gpio, uint32_t events) {
         rc_input_count_errors(errors);
         return;
     }
+    if (!pulse_confirmed(ch, (uint16_t)w, now64)) {
+        return;
+    }
     width_us[ch] = (uint16_t)w;
     good_us[ch] = now64;
     if (width_us[0] == 0 || width_us[1] == 0) {
@@ -48,7 +73,12 @@ static void rc_pwm_edge(uint gpio, uint32_t events) {
     for (int i = 0; i < RC_MAX_CHANNELS; i++) {
         f.us[i] = i < PWM_CHANNELS ? width_us[i] : RC_CENTER_US;
     }
-    rc_input_publish(&f, good_us[0] < good_us[1] ? good_us[0] : good_us[1]);
+    uint64_t oldest = good_us[0] < good_us[1] ? good_us[0] : good_us[1];
+    if (ch == 0) {
+        rc_input_publish(&f, oldest);
+    } else {
+        rc_input_update(&f, oldest);
+    }
 }
 
 void rc_pwm_init(void) {

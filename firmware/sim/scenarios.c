@@ -20,6 +20,7 @@
 #undef main
 
 #include "../src/config.h"
+#include "../src/motor.h"
 #include "../src/pins.h"
 
 int firmware_main(void);
@@ -108,6 +109,7 @@ static bool armed_now(void) {
 typedef enum {
     FS_NO_PULSES,   // output stops when the radio link is lost
     FS_FLAG,        // output continues: SBUS failsafe flag / CRSF link quality 0
+    FS_LOST,        // output continues with the last values and the SBUS frame-lost flag only
     FS_HOLD,        // output continues with the last values and no flag (worst case)
 } rx_fs_t;
 
@@ -119,8 +121,9 @@ static struct {
     uint32_t period_us;
     double baud_scale;
     uint64_t last_end;      // end of the last frame sent with the link up (PWM: of the CH1 pulse)
-    uint64_t ch2_end;       // PWM: end of the last CH2 pulse
     uint64_t first_end;
+    uint64_t tick;          // start of the last frame
+    uint64_t ch_end[2];     // PWM: end of the last pulse on each channel
     uint32_t frames;
 } rx = {.period_us = 9000, .baud_scale = 1.0};
 
@@ -157,7 +160,7 @@ static uint64_t rx_send(uint64_t t, bool link) {
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     uint8_t f[25] = {0x0F};
     pack11(rx.ch, &f[1]);
-    f[23] = link ? 0x00 : (rx.fs == FS_FLAG ? 0x0C : 0x00);
+    f[23] = link ? 0x00 : (rx.fs == FS_FLAG ? 0x0C : rx.fs == FS_LOST ? 0x04 : 0x00);
     f[24] = 0x00;
     return sim_line_uart(PIN_RC_RX, t, f, sizeof(f), 100000.0 * rx.baud_scale, true, 2, true);
 #elif RC_PROTOCOL == RC_PROTOCOL_CRSF
@@ -185,10 +188,9 @@ static uint64_t rx_send(uint64_t t, bool link) {
         if (!rx.cut[i]) {
             sim_line(pin[i], t, LINE_HIGH);
             sim_line(pin[i], t + US(rx.ch[i]), LINE_LOW);
+            rx.ch_end[i] = t + US(rx.ch[i]);
             if (i == 0) {
                 end = t + US(rx.ch[i]);
-            } else {
-                rx.ch2_end = t + US(rx.ch[i]);
             }
         }
         t += US(rx.ch[i]) + US(50);
@@ -203,6 +205,7 @@ static void rx_tick(void *arg) {
         return;
     }
     uint64_t t = sim_now();
+    rx.tick = t;
     bool silent = !rx.tx_on && rx.fs == FS_NO_PULSES && RC_PROTOCOL != RC_PROTOCOL_CRSF;
     if (!silent) {
         uint64_t end = rx_send(t, rx.tx_on);
@@ -357,6 +360,10 @@ static void s_arm_and_drive(void) {
 static void stick_latency(bool throttle) {
     boot_armed();
     rx.period_us += 130;            // slide the frames through every phase of the loop
+    // The first step from centre is larger than RC_PWM_CONFIRM_US, so a PWM receiver needs two
+    // pulses for it. The steps measured below are smaller.
+    sticks(throttle ? 1500 : 1800, throttle ? 1800 : 1500, 1000);
+    sim_run_ms(60);
     double worst = -INFINITY, sum = 0;
     const int n = 40;
     for (int i = 0; i < n; i++) {
@@ -369,7 +376,7 @@ static void stick_latency(bool throttle) {
             sim_run_ms(1);
         }
         // With PWM input the throttle is the second pulse of the receiver period.
-        uint64_t end = throttle && RC_PROTOCOL == RC_PROTOCOL_PWM ? rx.ch2_end : rx.last_end;
+        uint64_t end = throttle && RC_PROTOCOL == RC_PROTOCOL_PWM ? rx.ch_end[1] : rx.last_end;
         sim_run_until(end + MS(3));
         size_t after = sim_bridge_trace(&ev);
         EXPECT(after > before, "frame %d did not reach the motors within 3 ms", i);
@@ -472,11 +479,26 @@ static void s_weapon_output(void) {
     sim_run_ms(RC_TIMEOUT_MS + (uint32_t)FRAME_MS + 5);
     EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses after link loss",
            sim_servo(0).pulse_us);
-    // Back within the resume window with the weapon stick still up: the robot re-arms
-    // (short dropout) and the weapon follows the stick again.
+    // Back within the resume window with both sticks still held: the robot drives on, the
+    // weapon stays off until its stick has been low once.
+    sticks(1500, 1650, 1800);
     rx.tx_on = true;
-    sim_run_ms(100);
-    EXPECT(sim_servo(0).pulse_us == 1800, "weapon did not resume after a short dropout");
+    uint64_t t_back = sim_now();
+    sim_run_ms(500);
+    BRIDGE(0, 263, 0, 737, 0, "driving again after a short dropout");
+    const servo_ev_t *ev;
+    size_t n = sim_servo_trace(&ev);
+    for (size_t i = 0; i < n; i++) {
+        EXPECT(ev[i].tk < t_back || ev[i].idx != 0 || ev[i].s.pulse_us == 0,
+               "weapon restarted by itself after a short dropout: %u us", ev[i].s.pulse_us);
+    }
+    sticks(1500, 1650, 1000);
+    sim_run_ms(60);
+    EXPECT(sim_servo(0).pulse_us == 1000, "PWM1 %u us with the weapon stick low, expected 1000",
+           sim_servo(0).pulse_us);
+    sticks(1500, 1650, 1800);
+    sim_run_ms(60);
+    EXPECT(sim_servo(0).pulse_us == 1800, "weapon does not follow the stick after it was low");
 }
 #endif
 
@@ -496,7 +518,12 @@ static void s_tx_off_no_pulses(void) {
     EXPECT(t_stop != 0, "motors never stopped");
     EXPECT(dt <= RC_TIMEOUT_MS + 2.1, "stop took %.2f ms after the last frame, limit %d ms", dt,
            RC_TIMEOUT_MS + 2);
-    EXPECT(dt >= RC_TIMEOUT_MS, "stopped %.2f ms after the last frame, before the timeout", dt);
+    if (RC_PROTOCOL == RC_PROTOCOL_CRSF) {
+        // The link statistics report link quality 0 one frame period later.
+        EXPECT(dt <= FRAME_MS + 2.0, "stop took %.2f ms, link quality 0 was ignored", dt);
+    } else {
+        EXPECT(dt >= RC_TIMEOUT_MS, "stopped %.2f ms after the last frame, before the timeout", dt);
+    }
     EXPECT(!driven_between(t_stop, sim_now()), "motor driven again after failsafe");
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     EXPECT(sim_log_find("ARMED        -> NO_LINK", t_off, NULL), "transition not logged");
@@ -561,6 +588,76 @@ static void s_dropout_resume(void) {
     EXPECT(armed_now(), "did not re-arm after the stick was centred");
 }
 
+// --- the resume window (ARM_RESUME_MS) is measured from the last good frame ----------------------
+static void dropout_of(uint32_t ms) {
+    while (sim_now() < rx.last_end) {
+        sim_run_until(sim_now() + US(50));      // pull the wire between two frames
+    }
+    uint64_t t_last = rx.last_end;
+    rx_power(false);
+    sim_run_until(t_last + MS(ms));
+    rx_power(true);
+}
+
+static void s_resume_window_length(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    dropout_of(ARM_RESUME_MS - 100);
+    sim_run_ms(2 * (uint32_t)FRAME_MS + 10);
+    BRIDGE(0, 263, 0, 737, 0, "resumed just inside the window");
+    sim_run_ms(300);
+    dropout_of(ARM_RESUME_MS + 10);
+    uint64_t t_back = sim_now();
+    sim_run_ms(1500);
+    EXPECT(!driven_between(t_back, sim_now()), "robot drove after an outage longer than %d ms",
+           ARM_RESUME_MS);
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon resumed after an outage longer than %d ms",
+           ARM_RESUME_MS);
+}
+
+// --- battery pulled and put back while USB keeps the controller and the receiver alive -----------
+#define VBAT_FROM_USB_MV 4950   // measured on board 1
+
+static void s_battery_removed_on_usb(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    uint64_t t = sim_now();
+    sim_run_ms(1000);
+    uint64_t t_stop = both_bridges(t, true);
+    EXPECT(t_stop && ms_of(t_stop - t) <= DRIVE_SUPPLY_LOST_MS + 5.0,
+           "still driving 1 s after the battery was removed");
+    sim_vbat_mv = 7400;
+    sim_run_ms(2000);
+    EXPECT(!driven_between(t + MS(DRIVE_SUPPLY_LOST_MS + 5), sim_now()),
+           "robot drove when the battery came back with the stick held");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon runs after the battery came back");
+    sticks(1500, 1500, 1000);
+    sim_run_ms(700);
+    EXPECT(armed_now(), "did not re-arm after the sticks were centred");
+}
+
+static void s_no_arming_on_usb_power(void) {
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    start(true);
+    sim_run_ms(2000);
+    EXPECT(!armed_now(), "armed on USB power without a battery");
+}
+
+// Without USB a low battery must not stop the robot: there is no cut-off by design.
+static void s_low_battery_without_usb(void) {
+    boot_armed();
+    sim_usb_host = false;
+    sticks(1500, 1650, 1000);
+    sim_run_ms(200);
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    sim_run_ms(1000);
+    BRIDGE(0, 263, 0, 737, 0, "low battery in a match");
+}
+
 // --- worst case: a receiver that holds the last sticks without any flag ------------------------
 // The firmware cannot detect this. The scenario documents it, and passes when the motors keep running.
 static void s_receiver_hold_without_flag(void) {
@@ -592,6 +689,22 @@ static void s_watchdog(void) {
     EXPECT(sim_pad_out(PIN_MA_IN1) == LINE_HIZ, "motor pad still driven after reset");
 }
 #endif
+
+// --- a debugger halts the CPU while driving: the PWM keeps running, the watchdog must end it ----
+static void s_debug_halt_while_driving(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    sim_debug_halt();
+    uint64_t t_halt = sim_now();
+    sim_run_ms(2 * WATCHDOG_MS);
+    uint64_t t_stop = both_bridges(t_halt, false);
+    EXPECT(t_stop && ms_of(t_stop - t_halt) <= WATCHDOG_MS + 2.0,
+           "motors still driven %d ms after a debug halt", 2 * WATCHDOG_MS);
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses after a debug halt",
+           sim_servo(0).pulse_us);
+}
 
 // --- the 32-bit microsecond timer wraps every 71.6 minutes --------------------------------------
 static void s_timer_wrap_while_driving(void) {
@@ -654,6 +767,35 @@ static void s_sbus_baud_tolerance(void) {
            "decode errors within +-3 %% baud error");
 }
 
+// Frames that only repeat old values (frame lost, no failsafe flag): fine for a short fade,
+// not for ever.
+#if RC_LOST_HOLD_MS > 0
+static void s_sbus_frame_lost(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    rx.fs = FS_LOST;
+    rx.tx_on = false;
+    sim_run_ms(500);
+    BRIDGE(0, 263, 0, 737, 0, "0.5 s of lost frames");
+    rx.tx_on = true;
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "good frames again");
+    rx.tx_on = false;
+    uint64_t t_off = sim_now();
+    sim_run_ms(RC_LOST_HOLD_MS + 900);
+    uint64_t t_stop = both_bridges(t_off, true);
+    double dt = t_stop ? ms_of(t_stop - rx.last_end) : INFINITY;
+    printf("    last good frame -> braking with lost frames only: %.0f ms\n", dt);
+    EXPECT(dt <= RC_LOST_HOLD_MS + 2.1, "lost frames keep the motors running for %.0f ms", dt);
+    EXPECT(sim_servo(0).pulse_us == 0, "lost frames keep the weapon running");
+    // The resume window counts from the last frame with new data, so it is over too.
+    rx.tx_on = true;
+    sim_run_ms(500);
+    EXPECT(t_stop && !driven_between(t_stop, sim_now()), "robot drove on with the stick held");
+}
+#endif
+
 // A frame cut short, a bad header and a parity error must each cost only that frame.
 static void s_sbus_corrupt_frames(void) {
     boot_armed();
@@ -708,9 +850,9 @@ static void pwm_wire_break(int ch) {
     uint64_t t_cut = sim_now();
     sim_run_ms(300);
     uint64_t t_stop = both_bridges(t_cut, true);
-    double dt = t_stop ? ms_of(t_stop - t_cut) : INFINITY;
-    printf("    CH%d wire cut -> braking after %.1f ms\n", ch + 1, dt);
-    EXPECT(dt <= RC_TIMEOUT_MS + 2 * FRAME_MS + 2.0, "CH%d broken: stop took %.1f ms", ch + 1, dt);
+    double dt = t_stop ? ms_of(t_stop - rx.ch_end[ch]) : INFINITY;
+    printf("    last CH%d pulse -> braking: %.1f ms\n", ch + 1, dt);
+    EXPECT(dt <= RC_TIMEOUT_MS + 2.1, "CH%d broken: stop took %.1f ms", ch + 1, dt);
     sim_run_ms(2000);
     EXPECT(!driven_between(t_stop, sim_now()), "motor driven with CH%d broken", ch + 1);
 }
@@ -732,6 +874,65 @@ static void s_pwm_timer_wrap_dead_channel(void) {
     uint64_t up = sim_log_find("link UP", t_cut + MS(200), &line);
     EXPECT(up == 0, "stale CH2 pulse accepted %.1f min after the wire broke: \"%s\"",
            ms_of(up - t_cut) / 60000.0, line ? line : "");
+}
+
+// The wire breaks 1000 us into a 1500 us pulse: the pull-down ends the pulse early, and it
+// reads as a full-reverse (CH2) or full-turn (CH1) command.
+#if RC_PWM_CONFIRM_US > 0
+static void pwm_pulse_cut_short(int ch) {
+    boot_armed();
+    uint64_t tick = rx.tick;
+    while (rx.tick == tick) {
+        sim_run_until(sim_now() + US(10));
+    }
+    sim_run_until(rx.tick + (ch ? US(rx.ch[0]) + US(50) : 0) + US(1000));
+    rx.cut[ch] = true;
+    sim_line(ch ? PIN_RC_TX : PIN_RC_RX, sim_now(), LINE_HIZ);
+    uint64_t t_cut = sim_now();
+    sim_run_ms(500);
+    EXPECT(!driven_between(t_cut, sim_now()), "robot moved when the CH%d wire broke during a pulse",
+           ch + 1);
+    EXPECT(!armed_now(), "still armed 500 ms after the CH%d wire broke", ch + 1);
+}
+static void s_pwm_ch1_pulse_cut_short(void) { pwm_pulse_cut_short(0); }
+static void s_pwm_ch2_pulse_cut_short(void) { pwm_pulse_cut_short(1); }
+#endif
+
+// Fast stick movements, 200 us per frame, must get through with and without RC_PWM_CONFIRM_US.
+static void s_pwm_fast_stick(void) {
+    boot_armed();
+    sticks(1500, 1700, 1000);
+    sim_run_ms(100);
+    uint64_t t0 = sim_now();
+    for (int i = 0; i < 50; i++) {
+        int phase = i % 8;      // 1100, 1300, ... 1900 and back
+        sticks((uint16_t)(1900 - 200 * (phase < 4 ? phase : 8 - phase)),
+               (uint16_t)(1100 + 200 * (phase < 4 ? phase : 8 - phase)), 1000);
+        sim_run_ms(20);
+    }
+    EXPECT(!both_bridges(t0, true), "failsafe during fast stick movements");
+    sticks(1500, 2000, 1000);
+    sim_run_ms(20 + 2 * (uint32_t)FRAME_MS);
+    BRIDGE(0, 1000, 0, 0, 0, "full forward");
+    sticks(1500, 1000, 1000);
+    sim_run_ms(5 + 2 * (uint32_t)FRAME_MS);
+    BRIDGE(0, 0, 1000, 0, 0, "full reverse two frames later");
+}
+
+// CH2 breaks, CH1 follows 50 ms later: the CH1 pulses must not make the old CH2 value newer.
+static void s_pwm_wires_break_in_turn(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    sim_run_ms(200);
+    rx.cut[1] = true;
+    sim_run_until(rx.ch_end[1] + MS(50));
+    rx.cut[0] = true;
+    uint64_t t_cut = sim_now();
+    sim_run_ms(300);
+    uint64_t t_stop = both_bridges(t_cut, true);
+    double dt = t_stop ? ms_of(t_stop - rx.ch_end[1]) : INFINITY;
+    printf("    last CH2 pulse -> braking: %.1f ms\n", dt);
+    EXPECT(dt <= RC_TIMEOUT_MS + 2.1, "stop took %.1f ms after the last throttle pulse", dt);
 }
 
 static void s_pwm_ch1_wire_break(void) { pwm_wire_break(0); }
@@ -760,6 +961,29 @@ static void s_arm_switch(void) {
     sim_run_ms(1500);
     EXPECT(!driven_between(t + MS(30), sim_now()), "switch back on with the stick held drove the robot");
 }
+
+// The console blocks the control loop for 5 ms while a fast receiver sends one frame with the
+// switch off and the next one with the switch on again.
+#if RC_PROTOCOL == RC_PROTOCOL_CRSF
+static void s_arm_switch_off_during_usb_stall(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    rx.period_us = 1000;
+    sim_print_stall_us = 5000;      // PICO_STDIO_USB_STDOUT_TIMEOUT_US
+    sim_run_ms(500);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    uint64_t t = sim_now(), t_print;
+    while ((t_print = sim_log_find("VBAT", t, NULL)) == 0) {
+        sim_run_until(sim_now() + US(100));
+    }
+    rx.ch[RC_CH_ARM] = 1000;
+    sim_run_ms(1);                  // one frame
+    rx.ch[RC_CH_ARM] = 2000;
+    EXPECT(ms_of(sim_now() - t_print) < 2.5, "test missed the stalled print");
+    sim_run_ms(300);
+    EXPECT(!driven_between(t_print + MS(10), sim_now()), "switch-off during a stalled print was lost");
+}
+#endif
 #endif
 #endif // IS_DRIVE
 
@@ -781,8 +1005,7 @@ static void s_rc_mode(void) {
         EXPECT(strstr(line, want), "throttle channel wrong: %s", line);
         int fps = 0;
         sscanf(line, "OK %d", &fps);
-        // PWM input publishes a frame on each of its two pulses.
-        int expect = (int)((RC_PROTOCOL == RC_PROTOCOL_PWM ? 2000.0 : 1000.0) / FRAME_MS);
+        int expect = (int)(1000.0 / FRAME_MS);
         EXPECT(abs(fps - expect) <= expect / 10 + 5, "frame rate %d, expected about %d", fps, expect);
     }
     EXPECT(!driven_between(0, sim_now()), "rc mode drove a motor");
@@ -960,16 +1183,63 @@ static void s_motor_mode(void) {
     BRIDGE(1, MOTOR_TEST_MAX_PERMILLE, 0, 1000 - MOTOR_TEST_MAX_PERMILLE, 0, "B at the duty limit");
 }
 
-static void s_motor_usb_closed(void) {
+// Brake <-> coast with the write at every phase of the PWM period: IN1 and IN2 must change
+// together, one old and one new value would be a full-power pulse.
+static void fw_brake_coast_sweep(void) {
+    motor_init();
+    motor_arm(true);
+    for (int m = 0; m < MOTOR_COUNT; m++) {
+        for (int i = 0; i < 400; i++) {     // 400 x 20 ticks cover the 7500 tick period
+            motor_brake((motor_id_t)m);
+            sim_set_quantum(US(100));
+            tight_loop_contents();
+            motor_coast((motor_id_t)m);
+            tight_loop_contents();
+            sim_set_quantum(20);
+            tight_loop_contents();
+        }
+    }
+    sim_set_quantum(US(1));
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
+static void s_motor_paired_compare_writes(void) {
+    sim_boot(fw_brake_coast_sweep);
+    sim_run_ms(250);
+    const bridge_ev_t *ev;
+    size_t n = sim_bridge_trace(&ev);
+    int pulses[2] = {0}, brakes[2] = {0};
+    for (size_t i = 0; i < n; i++) {
+        pulses[ev[i].motor] += ev[i].b.fwd || ev[i].b.rev;
+        brakes[ev[i].motor] += ev[i].b.brake == 1000;
+    }
+    for (int m = 0; m < 2; m++) {
+        EXPECT(brakes[m] >= 400, "motor %c: only %d brake phases seen", 'A' + m, brakes[m]);
+        EXPECT(pulses[m] == 0, "motor %c: %d drive pulses while switching brake and coast", 'A' + m,
+               pulses[m]);
+    }
+}
+
+// The stop key travels over USB: without a terminal the motor must not keep running.
+static void motor_mode_usb_loss(bool *signal) {
     sim_boot(fw);
-    sim_run_ms(100);
+    sim_run_ms(2100);
     sim_key('f');
     sim_run_ms(100);
-    BRIDGE(0, 100, 0, 900, 0, "running before the port closes");
-    sim_usb_open = false;
-    sim_run_ms(20);
-    BRIDGE(0, 0, 0, 0, 1000, "USB port closed");
+    BRIDGE(0, 100, 0, 900, 0, "A forward 10 %");
+    *signal = false;
+    uint64_t t = sim_now();
+    sim_run_ms(100);
+    uint64_t t_stop = both_bridges(t, false);
+    EXPECT(t_stop && ms_of(t_stop - t) <= 10.0, "motor still driven 100 ms after USB was lost");
+    *signal = true;
+    sim_run_ms(500);
+    EXPECT(!driven_between(t + MS(10), sim_now()), "motor started again when USB came back");
 }
+static void s_motor_usb_unplugged(void) { motor_mode_usb_loss(&sim_usb_host); }
+static void s_motor_terminal_closed(void) { motor_mode_usb_loss(&sim_usb_terminal); }
 #endif
 
 #if HYPERION_MODE == HYPERION_MODE_THERMAL
@@ -1031,9 +1301,68 @@ static void s_thermal_usb_closed(void) {
     sim_key('y');
     sim_run_ms(1000);
     BRIDGE(0, 1000, 0, 0, 0, "stall test running");
-    sim_usb_open = false;
+    sim_usb_terminal = false;
     sim_run_ms(20);
     BRIDGE(0, 0, 0, 0, 1000, "USB port closed");
+}
+
+// Both channels stalled, A reaches the shutdown limit first: A must stay off while B runs on.
+static void s_thermal_limit_per_channel(void) {
+    sim_vbat_mv = 16800;
+    sim_motor_ma[0] = sim_motor_ma[1] = 1450;
+    sim_boot(fw);
+    sim_run_ms(2100);
+    sim_key('2');
+    sim_run_ms(20);
+    sim_key('y');
+    sim_run_ms(1000);
+    for (int i = 0; i < THERMAL_TEST_MAX_TSD; i++) {
+        BRIDGE(0, 1000, 0, 0, 0, "A below its limit");
+        sim_motor_ma[0] = 0;
+        sim_run_ms(100);
+        sim_motor_ma[0] = 1450;
+        sim_run_ms(100);
+    }
+    BRIDGE(0, 0, 0, 0, 1000, "A at its limit");
+    BRIDGE(1, 1000, 0, 0, 0, "B still running");
+    for (int i = 0; i < THERMAL_TEST_MAX_TSD; i++) {
+        sim_motor_ma[1] = 0;
+        sim_run_ms(100);
+        sim_motor_ma[1] = 1450;
+        sim_run_ms(100);
+    }
+    BRIDGE(1, 0, 0, 0, 1000, "B at its limit");
+    EXPECT(sim_log_find("stopped: TSD count limit", 0, NULL), "test did not end at the TSD limit");
+}
+
+static void s_thermal_usb_unplugged(void) {
+    sim_vbat_mv = 16800;
+    sim_motor_ma[0] = sim_motor_ma[1] = 1450;
+    sim_boot(fw);
+    sim_run_ms(2100);
+    sim_key('2');
+    sim_run_ms(20);
+    sim_key('y');
+    sim_run_ms(1000);
+    BRIDGE(0, 1000, 0, 0, 0, "stall test running");
+    sim_usb_host = false;
+    uint64_t t = sim_now();
+    sim_run_ms(1000);
+    uint64_t t_stop = both_bridges(t, false);
+    EXPECT(t_stop && ms_of(t_stop - t) <= 10.0, "stall test still running 1 s after USB was unplugged");
+    // Unplugged between the selection and the confirmation: the question must be asked again.
+    sim_usb_host = true;
+    sim_run_ms(20);
+    sim_key('a');
+    sim_run_ms(20);
+    sim_usb_host = false;
+    sim_run_ms(20);
+    sim_usb_host = true;
+    sim_run_ms(20);
+    sim_key('y');
+    sim_run_ms(200);
+    EXPECT(!driven_between(t + MS(10), sim_now()), "a selection from before the unplug was confirmed");
+    EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset while waiting for USB");
 }
 #endif
 
@@ -1208,7 +1537,7 @@ static void s_demo_protection(void) {
 // Battery first, page later: the board must not sit waiting for a terminal.
 static void s_demo_boot_without_usb(void) {
     sim_vbat_mv = 6000;
-    sim_usb_open = false;
+    sim_usb_terminal = false;
     sim_boot(fw);
     sim_run_ms(1000);
     uint64_t first = sim_log_find("$T,", 0, NULL);
@@ -1223,7 +1552,7 @@ static void s_demo_usb_closed(void) {
     sim_run_ms(2500);
     demo_hold("M,0,600", 500);
     BRIDGE(1, 600, 0, 400, 0, "running before the port closes");
-    sim_usb_open = false;
+    sim_usb_terminal = false;
     demo_hold("M,0,600", 300);      // commands still in the buffer must not keep it running
     BRIDGE(1, 0, 0, 0, 1000, "USB port closed");
 }
@@ -1244,6 +1573,18 @@ static void s_demo_usb_stalled(void) {
     sim_usb_stalled = false;
     sim_run_ms(100);
     demo_last();
+}
+
+// The PWM keeps its last output while a debugger halts the CPU: the watchdog must end it.
+static void s_demo_debug_halt(void) {
+    sim_vbat_mv = 6000;
+    sim_boot(fw);
+    sim_run_ms(2500);
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 600, 0, 400, 0, "running before the halt");
+    sim_debug_halt();
+    sim_run_ms(WATCHDOG_MS + 10);
+    BRIDGE(1, 0, 0, 0, 1000, "debug halt");
 }
 
 static void s_demo_no_imu(void) {
@@ -1302,23 +1643,40 @@ static const scenario_t scenarios[] = {
     S(s_tx_off_failsafe_flag),
 #endif
     S(s_dropout_resume),
+    S(s_resume_window_length),
+    S(s_battery_removed_on_usb),
+    S(s_no_arming_on_usb_power),
+    S(s_low_battery_without_usb),
     S(s_receiver_hold_without_flag),
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     S(s_watchdog),
 #endif
+    S(s_debug_halt_while_driving),
     S(s_timer_wrap_while_driving),
     S(s_timer_wrap_after_link_loss),
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     S(s_sbus_baud_tolerance),
     S(s_sbus_corrupt_frames),
+#if RC_LOST_HOLD_MS > 0
+    S(s_sbus_frame_lost),
+#endif
 #endif
 #if RC_PROTOCOL == RC_PROTOCOL_PWM
     S(s_pwm_ch1_wire_break),
     S(s_pwm_ch2_wire_break),
+    S(s_pwm_wires_break_in_turn),
+#if RC_PWM_CONFIRM_US > 0
+    S(s_pwm_ch1_pulse_cut_short),
+    S(s_pwm_ch2_pulse_cut_short),
+#endif
+    S(s_pwm_fast_stick),
     S(s_pwm_timer_wrap_dead_channel),
 #endif
 #if RC_CH_ARM >= 0
     S(s_arm_switch),
+#if RC_PROTOCOL == RC_PROTOCOL_CRSF
+    S(s_arm_switch_off_during_usb_stall),
+#endif
 #endif
 #endif
 #if HYPERION_MODE == HYPERION_MODE_RC
@@ -1338,10 +1696,14 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_MOTOR
     S(s_motor_mode),
-    S(s_motor_usb_closed),
+    S(s_motor_paired_compare_writes),
+    S(s_motor_usb_unplugged),
+    S(s_motor_terminal_closed),
 #endif
 #if HYPERION_MODE == HYPERION_MODE_THERMAL
     S(s_thermal_mode),
+    S(s_thermal_limit_per_channel),
+    S(s_thermal_usb_unplugged),
     S(s_thermal_usb_closed),
 #endif
 #if HYPERION_MODE == HYPERION_MODE_DEMO
@@ -1355,6 +1717,7 @@ static const scenario_t scenarios[] = {
     S(s_demo_usb_closed),
     S(s_demo_usb_stalled),
     S(s_demo_no_imu),
+    S(s_demo_debug_halt),
 #endif
 };
 

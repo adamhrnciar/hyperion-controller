@@ -4,8 +4,10 @@
 // Motors may only run in ARM_ARMED. Rules:
 //   - no valid link (timeout or receiver failsafe flag)  -> ARM_NO_LINK, motors off at once
 //   - arm switch off                                     -> ARM_SWITCH_OFF, motors off at once
-//   - a link that drops while ARMED and comes back within resume_ms re-arms at once, so a
-//     short dropout in a match costs only the dropout itself (the motors brake meanwhile)
+//   - a link that drops while ARMED and comes back within resume_ms of its last good frame
+//     re-arms at once, so a short dropout in a match costs only the dropout itself (the
+//     motors brake meanwhile)
+//   - `disarm` (battery missing, switch seen off between two updates) acts like the arm switch: motors off, no resume
 //   - every other way out of NO_LINK or SWITCH_OFF goes through ARM_WAIT_NEUTRAL: sticks
 //     must be neutral for hold_ms before ARM_ARMED. Power-up, a transmitter switched off
 //     and on again, or a long dropout with the stick held does not make the robot jump.
@@ -26,6 +28,8 @@ typedef struct {
     bool link_ok;           // fresh frame within timeout and no receiver failsafe flag
     bool sticks_neutral;    // drive sticks inside the deadband
     bool arm_switch;        // arm switch on (true when no switch is configured)
+    bool disarm;            // stop, and need neutral sticks again even after a short dropout
+    uint32_t link_age_ms;   // age of the last good frame, read when the link is lost
 } arming_input_t;
 
 typedef struct {
@@ -33,7 +37,7 @@ typedef struct {
     uint32_t hold_ms;
     uint32_t resume_ms;
     uint32_t neutral_since_ms;
-    uint32_t lost_at_ms;
+    uint32_t lost_at_ms;    // time of the last good frame before the link was lost
     bool neutral_timing;
     bool resume_pending;    // link was lost while ARMED
 } arming_t;

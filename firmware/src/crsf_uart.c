@@ -21,8 +21,17 @@ static void crsf_uart_irq(void) {
     while (uart_is_readable(CRSF_UART)) {
         uint8_t b = (uint8_t)uart_getc(CRSF_UART);
         rc_frame_t f;
-        if (crsf_parser_feed(&parser, b, time_us_32(), &f) == CRSF_GOT_RC) {
+        switch (crsf_parser_feed(&parser, b, time_us_32(), &f)) {
+        case CRSF_GOT_RC:
             rc_input_publish(&f, time_us_64());
+            break;
+        case CRSF_GOT_LINK:
+            if (parser.uplink_lq == 0) {
+                rc_input_link_lost();   // channel frames may have stopped: do not wait for the timeout
+            }
+            break;
+        case CRSF_NONE:
+            break;
         }
     }
     rc_input_count_errors(parser.errors);

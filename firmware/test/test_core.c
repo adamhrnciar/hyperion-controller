@@ -347,17 +347,63 @@ static void test_arming_resume(void) {
     in.link_ok = true;
     CHECK(arming_update(&a, &in, 5200) == ARM_WAIT_NEUTRAL);
 
-    // Arm switch turned off during a dropout: no resume.
+    // The window starts at the last good frame, not when the timeout noticed the loss.
     arm_now(&a, &in, 6000);
+    in.sticks_neutral = false;
+    in.link_ok = false;
+    in.link_age_ms = 61;
+    arming_update(&a, &in, 7061);
+    in.link_ok = true;
+    CHECK(arming_update(&a, &in, 7999) == ARM_ARMED);
+    in.link_ok = false;
+    arming_update(&a, &in, 8061);
+    in.link_ok = true;
+    CHECK(arming_update(&a, &in, 9000) == ARM_WAIT_NEUTRAL);
+    in.link_age_ms = 0;
+
+    // A resume that expired stays expired when the millisecond counter wraps (49.7 days).
+    arm_now(&a, &in, 9500);
+    in.sticks_neutral = false;
+    in.link_ok = false;
+    arming_update(&a, &in, 10100);
+    arming_update(&a, &in, 11100);
+    arming_update(&a, &in, 0x80000000u);
+    arming_update(&a, &in, 10050);      // one wrap later
+    in.link_ok = true;
+    CHECK(arming_update(&a, &in, 10200) == ARM_WAIT_NEUTRAL);
+    in.link_ok = false;
+    arming_update(&a, &in, 10300);
+
+    // Arm switch turned off during a dropout: no resume.
+    arm_now(&a, &in, 16000);
     CHECK(a.state == ARM_ARMED);
     in.sticks_neutral = false;
     in.link_ok = false;
-    arming_update(&a, &in, 7000);
+    arming_update(&a, &in, 17000);
     in.link_ok = true;
     in.arm_switch = false;
-    CHECK(arming_update(&a, &in, 7100) == ARM_SWITCH_OFF);
+    CHECK(arming_update(&a, &in, 17100) == ARM_SWITCH_OFF);
     in.arm_switch = true;
-    CHECK(arming_update(&a, &in, 7200) == ARM_WAIT_NEUTRAL);
+    CHECK(arming_update(&a, &in, 17200) == ARM_WAIT_NEUTRAL);
+
+    // Battery missing: stops at once, no resume, never arms while it lasts, then needs neutral.
+    arm_now(&a, &in, 18000);
+    CHECK(a.state == ARM_ARMED);
+    in.disarm = true;
+    CHECK(arming_update(&a, &in, 19000) == ARM_WAIT_NEUTRAL);
+    CHECK(arming_update(&a, &in, 20000) == ARM_WAIT_NEUTRAL);
+    in.disarm = false;
+    CHECK(arming_update(&a, &in, 20100) == ARM_WAIT_NEUTRAL);
+    CHECK(arming_update(&a, &in, 20600) == ARM_ARMED);
+    // ... also when it happens during a dropout.
+    in.sticks_neutral = false;
+    in.link_ok = false;
+    arming_update(&a, &in, 21000);
+    in.disarm = true;
+    arming_update(&a, &in, 21100);
+    in.disarm = false;
+    in.link_ok = true;
+    CHECK(arming_update(&a, &in, 21200) == ARM_WAIT_NEUTRAL);
 
     // Resume window across millis() wrap-around.
     arm_now(&a, &in, 0xFFFFF000u);

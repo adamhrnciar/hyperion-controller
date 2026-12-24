@@ -8,10 +8,10 @@ LSM6DSV32X). The bring-up procedure is in [BRINGUP.md](BRINGUP.md).
 - All 9 modes build without warnings with Pico SDK 2.3.1 and Arm GNU Toolchain 15.2.rel1, for
   SBUS, CRSF and PWM receiver input. Each image is about 30 to 40 KB of the 2 MB flash.
 - `test/`: host unit tests for the portable code (SBUS and CRSF parsers, arming/failsafe state
-  machine, tank mixer, attitude filter, IMU range detection). 129 checks pass, built with
+  machine, tank mixer, attitude filter, IMU range detection). 138 checks pass, built with
   `-Wall -Wextra -Werror -Wconversion`. The Makefile also turns on AddressSanitizer and UBSan.
 - `sim/`: the unchanged firmware runs on a model of the board (PIO, PWM, UART, GPIO, watchdog,
-  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 106 scenarios follow BRINGUP.md: arming,
+  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 166 scenario runs follow BRINGUP.md: arming,
   directions, failsafe timing, wire pulled, watchdog, timer wrap, every test mode. The SBUS PIO
   program decodes correctly at 0, ±1.5 and ±3 % baud error. See [sim/README.md](sim/README.md)
   for what the model covers and what it cannot prove.
@@ -99,7 +99,7 @@ Main `config.h` settings: `RC_TIMEOUT_MS` (60), channel map (`RC_CH_STEER` = CH1
 | `drive` | `hyperion_drive.uf2` | Normal firmware: receiver → arming/failsafe → tank mix → motors; RC_CH_WEAPON to PWM1 (SBUS/CRSF only; with PWM input PWM1 stays off). Status line once per second, left out when the USB terminal does not keep up. With CRSF: battery voltage and motor current to the transmitter twice per second. |
 | `blink` | `hyperion_blink.uf2` | Green LED at 1 Hz, PWM1–4 pads toggle at 1/2/4/8 Hz, heartbeat on USB. |
 | `adc` | `hyperion_adc.uf2` | VBAT, IPROPI A/B and MCU temperature, raw and converted. |
-| `rc` | `hyperion_rc.uf2` | Receiver decode: frame rate, errors, failsafe flags, CH1–8. Motors off. With PWM input the rate counts CH1 and CH2 pulses, so it shows twice the receiver's rate. With CRSF it also sends battery telemetry. |
+| `rc` | `hyperion_rc.uf2` | Receiver decode: frame rate, errors, failsafe flags, CH1–8. Motors off. With CRSF it also sends battery telemetry. |
 | `imu` | `hyperion_imu.uf2` | WHO_AM_I, a note and corrected readings if gravity at rest shows an LSM6DSV16X instead of the LSM6DSV32X, gyro bias, accel/gyro/temperature at 10 Hz, sample rate. |
 | `motor` | `hyperion_motor.uf2` | Interactive single-channel test over USB: direction, duty, decay mode, brake, with current and VBAT readout. Each key press runs for 3 s; closing the USB console stops the motor. |
 | `failsafe` | `hyperion_failsafe.uf2` | `drive` with every arming transition logged (frame age, time since last good frame); `w` hangs the loop to test the watchdog. |
@@ -135,13 +135,24 @@ console.
   deadband and the weapon channel at or below 1100 µs (`RC_WEAPON_ARM_MAX_US`) for 500 ms, and
   the arm switch on if `RC_CH_ARM` is set. A lost link, a receiver failsafe flag or the arm
   switch going off disarms at once.
-- Match dropouts: if the link drops while armed and comes back within `ARM_RESUME_MS` (1 s), the
+- Match dropouts: if the link drops while armed and comes back within `ARM_RESUME_MS` (1 s) of the
+  last good frame, the
   robot re-arms at once and follows the sticks again; it only brakes for the dropout itself.
+  The weapon output stays off until the weapon stick has been low (≤ 1100 µs) once.
   After a longer outage (transmitter switched off and on), after power-up, or after the arm switch
   was off, the sticks must be neutral for 500 ms first, so the robot cannot jump.
 - Link loss: no valid frame for `RC_TIMEOUT_MS` (60 ms), the SBUS failsafe bit, CRSF link
   quality 0, or (PWM input) CH1 or CH2 without a valid pulse for 60 ms. With ELRS at a 50 Hz
   packet rate raise the timeout to about 100 ms; at 150 Hz and above 60 ms has plenty of margin.
+- SBUS frames marked "frame lost" repeat old values. The robot keeps driving on them for at
+  most `RC_LOST_HOLD_MS` (1 s) after the last frame with new data.
+- PWM input: a wire that breaks during a pulse can cut it short, which reads as a wrong command. A
+  change of more than `RC_PWM_CONFIRM_US` (150 µs) is therefore used only when the next pulse
+  confirms it: large stick movements arrive one frame (about 20 ms) later, centring is not delayed.
+- Battery missing: with a USB host attached and VBAT below 5.5 V (`DRIVE_USB_MIN_VBAT_MV`) for
+  50 ms, the robot disarms and needs neutral sticks after the battery is back. USB alone feeds
+  almost 5 V to VBAT, enough for the motor drivers. Without a USB host there is no low-voltage
+  cut-off, and a power bank or charger is not detected.
 - Disarmed and failsafe action: both bridges brake (both low-side FETs on), which stops the robot
   fastest, and the PWM pads stop sending pulses so the weapon ESC turns off
   (`MOTOR_DISARMED_BRAKE = 1`, `SERVO_FAILSAFE_US = 0`). Between reset and the first pass of the
@@ -149,9 +160,13 @@ console.
 - Most of the stop time after the transmitter is switched off is the receiver's own failsafe
   delay, not the firmware's. Set the receiver failsafe to "No pulses" where it offers that, so it
   stops sending frames as soon as it loses the link.
-- Hardware watchdog, 250 ms. The `drive` status line and the `demo` telemetry are sent only when
-  they fit into the USB send buffer (512 bytes), so a stalled terminal does not hold up the
-  control loop. Other USB output gives up after 5 ms.
+- Hardware watchdog, 250 ms. In the modes that can drive (`drive`, `failsafe`, `motor`, `thermal`,
+  `demo`) it also runs while a debugger halts the CPU, because the PWM keeps its last output: a
+  halt or breakpoint resets the board after 250 ms.
+- The `motor` and `thermal` modes stop and forget pending keys when the USB terminal goes away.
+- The `drive` status line and the `demo` telemetry are sent only when they fit into the USB send
+  buffer (512 bytes), so a stalled terminal does not hold up the control loop. Other USB output
+  gives up after 5 ms.
 
 ## Layout
 

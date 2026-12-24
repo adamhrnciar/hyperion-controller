@@ -43,15 +43,18 @@ Each scenario runs in its own process. `make` builds one binary per mode and pro
 | `failsafe_sbus`, `failsafe_crsf`, `failsafe_pwm` | `failsafe` mode | BRINGUP.md step 11: power-up without transmitter, arming, stick held, directions and mixing, weapon output, transmitter off, failsafe flag, wire pulled (0.5 s and 2 s), watchdog, timer wrap, protocol-specific cases |
 | `drive_sbus` | `drive` mode | the same without the watchdog key |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
+| `armswitch_crsf` | the same over CRSF | plus a switch-off during a stalled USB print |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |
 | `demo` | `demo` mode | telemetry, attitude, motor commands and notes, stall, low battery, closed USB port, missing IMU, stalled USB terminal |
 
 Measured on the model with the default configuration: the bridges brake 61.0 to 61.8 ms after the
 last frame when the receiver stops sending (`RC_TIMEOUT_MS` + 2 ms is the limit), within one frame
 period when it raises its failsafe flag, and the watchdog resets a hung loop after 250 ms. A new
-stick position reaches the bridge inputs within 0.01 ms of the end of its frame with SBUS and PWM
-input and within 0.08 ms with CRSF, where the UART FIFO timeout adds the delay (`s_stick_latency`
-for steering, `s_throttle_latency` for throttle).
+stick position reaches the bridge inputs within 0.06 ms of the end of its frame with SBUS and PWM
+input and within 0.13 ms with CRSF, where the UART FIFO timeout adds the delay (`s_stick_latency`
+for steering, `s_throttle_latency` for throttle). Up to 0.05 ms of that is the wait for the next
+PWM period, where a new duty takes effect. With PWM input a change of more than
+`RC_PWM_CONFIRM_US` that does not end at centre waits for the next pulse, about 20 ms.
 Execution time is not modelled, so expect somewhat more on a board.
 
 ## What it does not prove
@@ -59,8 +62,9 @@ Execution time is not modelled, so expect somewhat more on a board.
 - The models come from the datasheets and the SDK sources, not from a board. A wrong assumption
   there passes here and fails on hardware. BRINGUP.md stays the real test.
 - Not modelled: analog behaviour (ringing, brown-out, motor current, current chopping), USB
-  beyond the console send buffer, flash, clock start-up, the second core, interrupt latency and execution time (handlers take no
-  time), the one-PWM-period glitch when two compare values are written across a wrap.
+  beyond the cable, the open terminal and the console send buffer, flash, clock start-up, the
+  second core, interrupt latency and execution time (handlers take no time). A PWM compare write
+  takes 0.2 µs, an assumed value.
 - `s_receiver_hold_without_flag` documents a case the firmware cannot detect: a receiver that
   keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses".
 

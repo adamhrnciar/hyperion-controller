@@ -28,8 +28,18 @@ void rc_input_stats(rc_stats_t *out);
 // with SBUS and PWM input this does nothing.
 void rc_input_send_battery(uint32_t vbat_mv, uint32_t motor_ma);
 
+// A configured arm switch that the receiver does not send counts as off.
+bool rc_arm_switch_on(const rc_frame_t *f);
+
+// True if any frame since the last call had the arm switch off, also one that a newer frame has
+// replaced (USB output can hold up the control loop for longer than a frame period).
+bool rc_input_take_arm_off(void);
+
 // Backend interface. received_us: when the oldest data in the frame arrived (time_us_64()).
 void rc_input_publish(const rc_frame_t *f, uint64_t received_us);
+// The same without counting a frame, for inputs that build one frame from several parts.
+void rc_input_update(const rc_frame_t *f, uint64_t received_us);
+void rc_input_link_lost(void);      // the receiver reports a lost link: the newest frame is void
 void rc_input_count_errors(uint32_t errors_total);
 
 void sbus_rx_init(void);

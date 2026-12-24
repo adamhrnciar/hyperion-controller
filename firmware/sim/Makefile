@@ -18,6 +18,7 @@ SIM_SRCS := simhw.c scenarios.c
 # name:MODE:PROTOCOL[:extra define]
 VARIANTS := failsafe_sbus:FAILSAFE:SBUS failsafe_crsf:FAILSAFE:CRSF failsafe_pwm:FAILSAFE:PWM \
             drive_sbus:DRIVE:SBUS armswitch_sbus:FAILSAFE:SBUS:RC_CH_ARM=4 \
+            armswitch_crsf:FAILSAFE:CRSF:RC_CH_ARM=4 \
             rc_sbus:RC:SBUS rc_crsf:RC:CRSF rc_pwm:RC:PWM \
             blink:BLINK:SBUS adc:ADC:SBUS imu:IMU:SBUS motor:MOTOR:SBUS thermal:THERMAL:SBUS demo:DEMO:SBUS
 NAMES   := $(foreach v,$(VARIANTS),$(word 1,$(subst :, ,$(v))))

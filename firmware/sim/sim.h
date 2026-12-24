@@ -24,6 +24,7 @@ void sim_set_time(uint64_t tk);         // before sim_boot: boot at a later time
 void sim_set_quantum(uint64_t tk);      // time one busy-wait iteration takes (default 1 us)
 bool sim_halted(void);                  // firmware stopped by a watchdog reset
 uint64_t sim_watchdog_fired_at(void);   // 0 = never
+void sim_debug_halt(void);              // SWD halt: the CPU stops, the peripherals keep running
 int sim_faults(void);                   // peripheral misuse seen by the models
 void sim_fault(const char *fmt, ...) __attribute__((format(__printf__, 1, 2)));
 
@@ -33,10 +34,12 @@ void sim_at(uint64_t tk, sim_event_fn fn, void *arg);
 
 // --- console ----------------------------------------------------------------
 extern bool sim_echo;                   // print the firmware log while it runs
-extern bool sim_usb_open;               // a terminal has the USB port open (default true)
 extern bool sim_usb_stalled;            // port open, but the host has stopped reading
 uint64_t sim_usb_wait_max(void);        // longest time (ticks) one printf waited for the host
 void sim_key(int c);                    // key typed on the USB console
+extern bool sim_usb_host;               // USB cable to a computer plugged in
+extern bool sim_usb_terminal;           // a terminal has the port open (DTR)
+extern uint32_t sim_print_stall_us;     // extra time every printf takes, whatever the buffer holds
 // Time (ticks) of the first log line at or after `after` that contains `needle`, 0 if none.
 uint64_t sim_log_find(const char *needle, uint64_t after, const char **line);
 int sim_log_count(const char *needle);
