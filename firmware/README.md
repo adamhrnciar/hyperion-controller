@@ -9,10 +9,10 @@ LSM6DSV32X). The bring-up procedure is in [BRINGUP.md](BRINGUP.md).
   `arm-none-eabi-gcc` 16.2 or Arm GNU Toolchain 15.2.rel1, for SBUS, CRSF and PWM receiver
   input. Each image is about 35–38 KB of the 2 MB flash.
 - `test/`: host unit tests for the portable code (SBUS and CRSF parsers, arming/failsafe state
-  machine, tank mixer). 97 checks pass, built with `-Wall -Wextra -Werror -Wconversion` and
+  machine, tank mixer). 102 checks pass, built with `-Wall -Wextra -Werror -Wconversion` and
   AddressSanitizer/UBSan.
 - `sim/`: the unchanged firmware runs on a model of the board (PIO, PWM, UART, GPIO, watchdog,
-  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 133 scenario runs follow BRINGUP.md: arming,
+  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 208 scenario runs follow BRINGUP.md: arming,
   directions, failsafe timing, wire pulled, watchdog, timer wrap, every test mode. The SBUS PIO
   program decodes correctly at 0, ±1.5 and ±3 % baud error. See [sim/README.md](sim/README.md)
   for what the model covers and what it cannot prove.
@@ -138,9 +138,19 @@ console.
 - Match dropouts: if the link drops while armed and comes back within `ARM_RESUME_MS` (1 s) of the
   last good frame, the
   robot re-arms at once and follows the sticks again; it only brakes for the dropout itself.
-  The weapon output stays off until the weapon stick has been low (≤ 1100 µs) once.
+  The weapon output stays off until the weapon stick has been low (≤ 1100 µs) for about 0.1 s
+  and a new frame confirms it. While the stick is in that low range PWM1 sends at most 1000 µs,
+  because some ESCs start below 1100 µs. A reversible ESC (stop at 1500 µs) is not supported safely:
+  with `RC_WEAPON_ARM_MAX_US` at 1300 or more the stick value is passed on unchanged, and full reverse
+  also counts as "low".
   After a longer outage (transmitter switched off and on), after power-up, or after the arm switch
-  was off, the sticks must be neutral for 500 ms first, so the robot cannot jump.
+  was off, the sticks must be neutral for 500 ms first, and a new frame must still show them
+  neutral, so the robot cannot jump.
+- **The receiver must stop its output or set its failsafe flag when the link is lost.** A receiver
+  that sends preset or last values without a flag looks like a working link: the robot stays armed,
+  or arms on neutral presets, and drive and weapon follow the sticks at once when the transmitter
+  comes back. The firmware cannot detect this. Set the receiver to "No pulses", or use an arm switch
+  (`RC_CH_ARM`) with the preset of that channel at "off". Do not use any other receiver with a weapon.
 - Link loss: no valid frame for `RC_TIMEOUT_MS` (60 ms), the SBUS failsafe bit, CRSF link
   quality 0, or (PWM input) any channel without a valid pulse for 60 ms. With ELRS at a 50 Hz
   packet rate raise the timeout to about 100 ms; at 150 Hz and above 60 ms has plenty of margin.
@@ -152,7 +162,7 @@ console.
 - Battery missing: with a USB host attached and VBAT below 5.5 V (`DRIVE_USB_MIN_VBAT_MV`) for
   50 ms, the robot disarms and needs neutral sticks after the battery is back. USB alone feeds
   almost 5 V to VBAT, enough for the motor drivers. Without a USB host there is no low-voltage
-  cut-off, and a power bank or charger is not detected.
+  cut-off, and a power bank, a charger or a sleeping laptop is not detected.
 - Disarmed and failsafe action: both bridges brake (both low-side FETs on), which stops the robot
   fastest, and the PWM pads stop sending pulses so the weapon ESC turns off
   (`MOTOR_DISARMED_BRAKE = 1`, `SERVO_FAILSAFE_US = 0`). Between reset and the first pass of the
@@ -163,7 +173,10 @@ console.
 - Hardware watchdog, 250 ms. In the modes that can drive (`drive`, `failsafe`, `motor`, `thermal`)
   it also runs while a debugger halts the CPU, because the PWM keeps its last output: a halt or
   breakpoint resets the board after 250 ms.
-- The `motor` and `thermal` modes stop and forget pending keys when the USB terminal goes away.
+- The `motor` and `thermal` modes stop when the USB terminal goes away, and drop keys that were still
+  waiting when it comes back.
+- Open the port only with a terminal in raw mode (`picocom`). With `cat /dev/ttyACM0` Linux can echo
+  the printed text back to the board as key presses, which starts motors in `motor` mode.
 - USB stdout gives up after 5 ms so a stalled terminal cannot hold up
   the control loop.
 

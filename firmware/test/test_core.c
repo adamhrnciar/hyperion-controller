@@ -284,6 +284,18 @@ static void test_arming(void) {
     CHECK(arming_update(&a, &in, 6300) == ARM_WAIT_NEUTRAL);
     CHECK(arming_update(&a, &in, 6800) == ARM_ARMED);
 
+    // Repeated values: the timer runs on, but only a new neutral frame arms.
+    arming_init(&a, 500, 0);
+    CHECK(arming_update(&a, &in, 0) == ARM_WAIT_NEUTRAL);
+    in.held = true;
+    CHECK(arming_update(&a, &in, 100) == ARM_WAIT_NEUTRAL);
+    CHECK(arming_update(&a, &in, 900) == ARM_WAIT_NEUTRAL);
+    in.held = false;
+    CHECK(arming_update(&a, &in, 901) == ARM_ARMED);
+    in.held = true;     // while armed it changes nothing
+    CHECK(arming_update(&a, &in, 910) == ARM_ARMED);
+    in.held = false;
+
     // millis() wrap-around during the hold.
     arming_init(&a, 500, 0);
     CHECK(arming_update(&a, &in, 0xFFFFFF00u) == ARM_WAIT_NEUTRAL);
