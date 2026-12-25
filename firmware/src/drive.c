@@ -39,6 +39,42 @@ static bool battery_missing(uint32_t now_ms) {
     return now_ms - last_ok_ms >= DRIVE_SUPPLY_LOST_MS;
 }
 
+// Optional low-battery cut-off (see DRIVE_LOW_VBAT_MV).
+static bool battery_low(uint32_t now_ms) {
+#if DRIVE_LOW_VBAT_MV > 0
+    static uint32_t last_ok_ms;
+    if (sense_vbat_mv() >= DRIVE_LOW_VBAT_MV) {
+        last_ok_ms = now_ms;
+    }
+    return now_ms - last_ok_ms >= DRIVE_LOW_VBAT_MS;
+#else
+    (void)now_ms;
+    return false;
+#endif
+}
+
+// Optional stall cut-off (see DRIVE_STALL_MA): returns the command to use for this motor.
+static int16_t stall_guard(motor_id_t m, int16_t cmd, uint32_t now_ms) {
+#if DRIVE_STALL_MA > 0
+    static uint32_t last_ok_ms[MOTOR_COUNT];
+    static bool cut[MOTOR_COUNT];
+    if (cmd == 0) {
+        cut[m] = false;
+    }
+    if (cmd == 0 || sense_motor_ma(m) < DRIVE_STALL_MA) {
+        last_ok_ms[m] = now_ms;
+    }
+    if (now_ms - last_ok_ms[m] >= DRIVE_STALL_MS) {
+        cut[m] = true;
+    }
+    return cut[m] ? 0 : cmd;
+#else
+    (void)m;
+    (void)now_ms;
+    return cmd;
+#endif
+}
+
 void drive_run(bool verbose) {
     arming_t arm;
     arming_init(&arm, ARM_NEUTRAL_HOLD_MS, ARM_RESUME_MS);
@@ -48,6 +84,7 @@ void drive_run(bool verbose) {
     uint32_t last_good_frame_ms = 0;
     bool link_was_ok = false;
     bool no_battery_was = false;
+    bool low_battery_was = false;
     bool weapon_unlocked = false;   // weapon stick seen low since the last (re-)arming
 
     rc_input_init();
@@ -74,11 +111,12 @@ void drive_run(bool verbose) {
             steer = mixer_us_to_cmd(f.us[RC_CH_STEER], RC_DEADBAND_US);
         }
         bool no_battery = battery_missing(now);
+        bool low_battery = battery_low(now);
         arming_input_t in = {
             .link_ok = link_ok,
             .sticks_neutral = thr == 0 && steer == 0 && weapon_low(&f),
             .arm_switch = link_ok && rc_arm_switch_on(&f),
-            .disarm = no_battery || arm_off_seen,
+            .disarm = no_battery || low_battery || arm_off_seen,
             .link_age_ms = now - last_good_frame_ms,
         };
         arming_update(&arm, &in, now);
@@ -90,12 +128,19 @@ void drive_run(bool verbose) {
                    no_battery ? "missing (USB power only), motors off" : "back, centre the sticks to arm");
             no_battery_was = no_battery;
         }
+        if (low_battery != low_battery_was) {
+            printf("%10lu ms  battery %s\n", (unsigned long)now,
+                   low_battery ? "low, motors off" : "above the limit, centre the sticks to arm");
+            low_battery_was = low_battery;
+        }
 
         if (arming_motors_enabled(&arm)) {
             int16_t left, right;
             mixer_tank(thr, steer, &left, &right);
-            motor_set(MOTOR_LEFT == 0 ? MOTOR_A : MOTOR_B, left);
-            motor_set(MOTOR_LEFT == 0 ? MOTOR_B : MOTOR_A, right);
+            const motor_id_t left_m = MOTOR_LEFT == 0 ? MOTOR_A : MOTOR_B;
+            const motor_id_t right_m = MOTOR_LEFT == 0 ? MOTOR_B : MOTOR_A;
+            motor_set(left_m, stall_guard(left_m, left, now));
+            motor_set(right_m, stall_guard(right_m, right, now));
             // After a short dropout the robot drives on at once, but the weapon must not
             // spin up by itself.
             weapon_unlocked = weapon_unlocked || weapon_low(&f);
@@ -104,6 +149,8 @@ void drive_run(bool verbose) {
         } else {
             weapon_unlocked = false;
             servo_out_off_all();    // motors already braking via motor_arm(false)
+            stall_guard(MOTOR_A, 0, now);
+            stall_guard(MOTOR_B, 0, now);
         }
 
         led_show_arm_state(arm.state, now);

@@ -43,10 +43,11 @@ Each scenario runs in its own process. `make` builds one binary per mode and pro
 |---|---|---|
 | `failsafe_sbus`, `failsafe_crsf`, `failsafe_ibus`, `failsafe_pwm` | `failsafe` mode | BRINGUP.md step 11: power-up without transmitter, arming, stick held, directions and mixing, weapon output, transmitter off, failsafe flag, wire pulled (0.5 s and 2 s), watchdog, timer wrap, protocol-specific cases |
 | `drive_sbus`, `drive_ibus` | `drive` mode | the same without the watchdog key |
+| `cutoff_sbus` | `drive` with `DRIVE_LOW_VBAT_MV=6400` and `DRIVE_STALL_MA=1200` | plus the optional low-battery and stall cut-offs |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
 | `armswitch_crsf` | the same over CRSF | plus a switch-off during a stalled USB print |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |
-| `demo` | `demo` mode | telemetry, attitude, motor commands and notes, stall, low battery, closed USB port, missing IMU, stalled USB terminal |
+| `demo` | `demo` mode | telemetry, attitude, motor commands and notes, stall, low battery, USB power without a battery, closed USB port, missing IMU, stalled USB terminal |
 
 Measured on the model with the default configuration: the bridges brake 61.0 to 61.8 ms after the
 last frame when the receiver stops sending (`RC_TIMEOUT_MS` + 2 ms is the limit), within one frame

@@ -59,6 +59,7 @@ static void expect_bridge(int m, int fwd, int rev, int brake, int coast, const c
           what, 'A' + m, b.fwd, b.rev, b.brake, b.coast, fwd, rev, brake, coast);
 }
 #define BRIDGE(m, f, r, b, c, what) expect_bridge(m, f, r, b, c, what, __LINE__)
+#define VBAT_FROM_USB_MV 4950   // measured on board 1
 
 // First time at or after `from` when both bridges are fully in the given state. 0 = never.
 static uint64_t both_bridges(uint64_t from, bool brake) {
@@ -645,8 +646,6 @@ static void s_resume_window_length(void) {
 }
 
 // --- battery pulled and put back while USB keeps the controller and the receiver alive -----------
-#define VBAT_FROM_USB_MV 4950   // measured on board 1
-
 static void s_battery_removed_on_usb(void) {
     boot_armed();
     sticks(1500, 1650, 1800);
@@ -675,7 +674,41 @@ static void s_no_arming_on_usb_power(void) {
     EXPECT(!armed_now(), "armed on USB power without a battery");
 }
 
-// Without USB a low battery must not stop the robot: there is no cut-off by design.
+// --- optional cut-offs: low battery and stalled motor --------------------------------------------
+#if DRIVE_LOW_VBAT_MV > 0
+static void s_low_battery_cutoff(void) {
+    boot_armed();
+    sim_usb_host = false;
+    sticks(1500, 1650, 1000);
+    sim_run_ms(200);
+    sticks(1500, 1650, 1800);
+    uint64_t t = sim_now();
+    sim_vbat_mv = DRIVE_LOW_VBAT_MV - 100;
+    sim_run_ms(DRIVE_LOW_VBAT_MS - 100);
+    sim_vbat_mv = 7400;
+    sim_run_ms(50);
+    sim_vbat_mv = DRIVE_LOW_VBAT_MV - 100;
+    sim_run_ms(DRIVE_LOW_VBAT_MS - 100);
+    EXPECT(!both_bridges(t, true), "a sag shorter than %d ms stopped the robot", DRIVE_LOW_VBAT_MS);
+    BRIDGE(0, 263, 0, 737, 0, "short sag");
+#if HAVE_WEAPON
+    EXPECT(sim_servo(0).pulse_us != 0, "a short sag stopped the weapon");
+#endif
+    sim_run_ms(110);
+    uint64_t t_stop = both_bridges(t, true);
+    EXPECT(t_stop, "still driving after %d ms on a low battery", DRIVE_LOW_VBAT_MS + 10);
+    sim_run_ms(30);
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon runs on a low battery");
+    sim_vbat_mv = 7400;             // the pack recovers without load
+    sim_run_ms(1500);
+    EXPECT(!driven_between(t_stop, sim_now()), "drove again with the stick held");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon came back by itself");
+    sticks(1500, 1500, 1000);
+    sim_run_ms(700);
+    EXPECT(armed_now(), "did not re-arm after the sticks were centred");
+}
+#else
+// Without USB a low battery must not stop the robot: the cut-off is off by default.
 static void s_low_battery_without_usb(void) {
     boot_armed();
     sim_usb_host = false;
@@ -684,6 +717,35 @@ static void s_low_battery_without_usb(void) {
     sim_vbat_mv = VBAT_FROM_USB_MV;
     sim_run_ms(1000);
     BRIDGE(0, 263, 0, 737, 0, "low battery in a match");
+}
+#endif
+
+static void s_stalled_motor(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    sim_run_ms(200);
+    sim_motor_ma[1] = 1450;
+    sim_run_ms(DRIVE_STALL_MS - 100);
+    sim_motor_ma[1] = 300;
+    sim_run_ms(20);
+    sim_motor_ma[1] = 1450;
+    sim_run_ms(DRIVE_STALL_MS - 100);
+    BRIDGE(1, 263, 0, 737, 0, "short stall");
+    sim_run_ms(110);
+#if DRIVE_STALL_MA > 0
+    BRIDGE(1, 0, 0, 0, 1000, "stalled motor is cut");
+    BRIDGE(0, 263, 0, 737, 0, "the other motor keeps running");
+    sim_motor_ma[1] = 0;
+    sticks(1500, 1350, 1000);
+    sim_run_ms(500);
+    BRIDGE(1, 0, 0, 0, 1000, "stays off until its command is zero");
+    BRIDGE(0, 0, 263, 737, 0, "the other motor reverses");
+    sticks(1500, 1500, 1000);
+    sim_run_ms(60);
+    sticks(1500, 1650, 1000);
+    sim_run_ms(60);
+#endif
+    BRIDGE(1, 263, 0, 737, 0, DRIVE_STALL_MA > 0 ? "runs again after zero" : "no stall cut-off");
 }
 
 // --- worst case: a receiver that holds the last sticks without any flag ------------------------
@@ -1670,6 +1732,28 @@ static void s_demo_note(void) {
     BRIDGE(1, 0, 0, 0, 1000, "note length limit");
 }
 
+// USB alone feeds almost 5 V to VBAT: the motors must not start, and must stop when the battery goes.
+static void s_demo_no_battery(void) {
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    sim_boot(fw);
+    uint64_t t = sim_now();
+    sim_run_ms(2500);
+    demo_hold("M,0,0", 200);
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 0, 0, 0, 1000, "USB power only");
+    EXPECT(demo_last().flags & 4, "low battery flag missing on USB power");
+    demo_cmd("N,1,440,200,500");
+    sim_run_ms(50);
+    EXPECT(!driven_between(t, sim_now()), "a motor ran on USB power");
+    sim_vbat_mv = 6000;
+    demo_hold("M,0,0", 500);
+    demo_hold("M,0,600", 500);
+    BRIDGE(1, 600, 0, 400, 0, "runs with a battery");
+    sim_vbat_mv = VBAT_FROM_USB_MV;
+    demo_hold("M,0,600", 300);
+    BRIDGE(1, 0, 0, 0, 1000, "battery pulled while driving");
+}
+
 static void s_demo_protection(void) {
     sim_vbat_mv = 6000;
     sim_boot(fw);
@@ -1811,7 +1895,12 @@ static const scenario_t scenarios[] = {
     S(s_resume_window_length),
     S(s_battery_removed_on_usb),
     S(s_no_arming_on_usb_power),
+#if DRIVE_LOW_VBAT_MV > 0
+    S(s_low_battery_cutoff),
+#else
     S(s_low_battery_without_usb),
+#endif
+    S(s_stalled_motor),
     S(s_receiver_hold_without_flag),
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     S(s_watchdog),
@@ -1889,6 +1978,7 @@ static const scenario_t scenarios[] = {
     S(s_demo_rotation),
     S(s_demo_motor),
     S(s_demo_note),
+    S(s_demo_no_battery),
     S(s_demo_protection),
     S(s_demo_boot_without_usb),
     S(s_demo_usb_closed),

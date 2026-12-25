@@ -22,9 +22,10 @@ run with a real board yet.
 ## Motor safety
 
 The board stops the motor by itself when the page goes quiet for 0.4 s, the USB port closes, the
-battery drops below 4.35 V, or the motor draws more than 1.1 A for 1.5 s. Esc or Stop stops it at
-once. The board cannot tell USB power from a low 4x AA pack, so without a battery a motor can start
-from USB. Connect the battery before you move the motor slider.
+battery drops below 5.15 V, or the motor draws more than 1.1 A for 1.5 s. Esc or Stop stops it at
+once. USB alone puts almost 5 V on the battery input, so the motors start only above 5.3 V: without a
+battery, or with a weak pack, they stay off and the page says so. A pack of four NiMH cells is
+usually too low.
 
 ## Build and test
 

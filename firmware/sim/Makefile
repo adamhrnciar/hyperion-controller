@@ -16,10 +16,12 @@ FW_SRCS := main.c bringup.c demo.c drive.c motor.c servo_out.c sense.c imu.c rc_
            core/acc_scale.c core/ahrs.c core/arming.c core/mixer.c
 SIM_SRCS := simhw.c scenarios.c
 
-# name:MODE:PROTOCOL[:extra define]
+# name:MODE:PROTOCOL[:extra defines, joined with +]
 VARIANTS := failsafe_sbus:FAILSAFE:SBUS failsafe_crsf:FAILSAFE:CRSF failsafe_pwm:FAILSAFE:PWM \
             failsafe_ibus:FAILSAFE:IBUS drive_ibus:DRIVE:IBUS \
-            drive_sbus:DRIVE:SBUS armswitch_sbus:FAILSAFE:SBUS:RC_CH_ARM=4 \
+            drive_sbus:DRIVE:SBUS \
+            cutoff_sbus:DRIVE:SBUS:DRIVE_LOW_VBAT_MV=6400+DRIVE_STALL_MA=1200 \
+            armswitch_sbus:FAILSAFE:SBUS:RC_CH_ARM=4 \
             armswitch_crsf:FAILSAFE:CRSF:RC_CH_ARM=4 \
             rc_sbus:RC:SBUS rc_crsf:RC:CRSF rc_ibus:RC:IBUS rc_pwm:RC:PWM \
             blink:BLINK:SBUS adc:ADC:SBUS imu:IMU:SBUS motor:MOTOR:SBUS thermal:THERMAL:SBUS demo:DEMO:SBUS
@@ -39,7 +41,7 @@ define VARIANT_RULE
 $(BUILD)/$(1): $(addprefix $(SRC)/,$(FW_SRCS)) $(SIM_SRCS) $(BUILD)/sbus_rx.pio.h \
                $(wildcard $(SRC)/*.h $(SRC)/core/*.h *.h include/*.h include/hardware/*.h include/pico/*.h)
 	$(CC) $(CFLAGS) -Iinclude -I. -I$(SRC) -I$(BUILD) -include include/simhw.h -Dmain=firmware_main \
-	    -DHYPERION_MODE=HYPERION_MODE_$(2) -DRC_PROTOCOL=RC_PROTOCOL_$(3) $(if $(4),-D$(4)) \
+	    -DHYPERION_MODE=HYPERION_MODE_$(2) -DRC_PROTOCOL=RC_PROTOCOL_$(3) $(addprefix -D,$(subst +, ,$(4))) \
 	    -o $$@ $(addprefix $(SRC)/,$(FW_SRCS)) $(SIM_SRCS) -lm
 endef
 $(foreach v,$(VARIANTS),$(eval $(call VARIANT_RULE,$(word 1,$(subst :, ,$(v))),$(word 2,$(subst :, ,$(v))),$(word 3,$(subst :, ,$(v))),$(word 4,$(subst :, ,$(v))))))

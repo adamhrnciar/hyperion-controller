@@ -151,6 +151,26 @@
 #ifndef DRIVE_SUPPLY_LOST_MS
 #define DRIVE_SUPPLY_LOST_MS    50
 #endif
+// Optional cut-offs, off by default (0) because they can stop the robot during a match.
+// Low battery: VBAT below DRIVE_LOW_VBAT_MV for DRIVE_LOW_VBAT_MS disarms, weapon included. The
+// sticks must be neutral again after VBAT is back above the limit.
+#ifndef DRIVE_LOW_VBAT_MV
+#define DRIVE_LOW_VBAT_MV       0
+#endif
+#ifndef DRIVE_LOW_VBAT_MS
+#define DRIVE_LOW_VBAT_MS       1000
+#endif
+// Stall: a drive motor at DRIVE_STALL_MA or more for DRIVE_STALL_MS stops until its command is
+// zero. The drivers limit at 1470 mA, so the setting must be lower than that.
+#ifndef DRIVE_STALL_MA
+#define DRIVE_STALL_MA          0
+#endif
+#ifndef DRIVE_STALL_MS
+#define DRIVE_STALL_MS          1000
+#endif
+#if DRIVE_STALL_MA > 1400
+#error "DRIVE_STALL_MA is too close to the 1470 mA driver limit to ever trigger"
+#endif
 
 // --- PWM output pads -------------------------------------------------------------
 // Pulse width sent while disarmed or in failsafe. 0 = no pulses (most ESCs disarm).
@@ -195,12 +215,14 @@
 #ifndef DEMO_SLEW_PERMILLE_PER_MS
 #define DEMO_SLEW_PERMILLE_PER_MS 3     // 0 to 100 % in about 0.33 s
 #endif
-// 4x AA is 4.8 to 6.4 V. The DRV8231A itself cuts out at 4.2 V.
+// USB alone puts 4.95-5.00 V on VBAT (see DRIVE_USB_MIN_VBAT_MV). The motors start only above
+// DEMO_VBAT_OK_MV and stop below DEMO_VBAT_MIN_MV, so they never run from USB. A fresh 4x AA pack
+// has 6.4 V; a pack below 5.3 V (flat AA, 4x NiMH) is refused.
 #ifndef DEMO_VBAT_MIN_MV
-#define DEMO_VBAT_MIN_MV        4350
+#define DEMO_VBAT_MIN_MV        5150
 #endif
 #ifndef DEMO_VBAT_OK_MV
-#define DEMO_VBAT_OK_MV         4600
+#define DEMO_VBAT_OK_MV         5300
 #endif
 // A small motor held near the 1.47 A limit overheats: cut it after DEMO_STALL_MS.
 #ifndef DEMO_STALL_MA

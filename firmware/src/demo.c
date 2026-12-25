@@ -14,8 +14,8 @@
 //   S                        stop everything now
 //
 // The motors stop on their own when the host goes quiet, the USB port closes, the battery
-// sags, or a motor stays close to the current limit. After a battery or stall stop the
-// host has to command zero before the motor runs again.
+// sags or is missing, or a motor stays close to the current limit. After a battery or stall
+// stop the host has to command zero before the motor runs again.
 
 #include "demo.h"
 
@@ -259,6 +259,7 @@ void mode_demo(void) {
     ahrs_init(&ahrs);
     acc_scale_init(&scale);
     vbat_mv = (float)sense_vbat_mv();
+    low_batt = vbat_mv <= DEMO_VBAT_OK_MV;  // on USB power the motors never start
     motor_arm(true);
     uint32_t last_tick = now_ms(), last_tx = last_tick, last_hello = last_tick;
 

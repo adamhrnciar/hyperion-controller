@@ -14,7 +14,7 @@ commit. What has been checked without a board:
   machine, tank mixer, attitude filter, IMU range detection). 168 checks pass, built with
   `-Wall -Wextra -Werror -Wconversion`. The Makefile also turns on AddressSanitizer and UBSan.
 - `sim/`: the unchanged firmware runs on a model of the board (PIO, PWM, UART, GPIO, watchdog,
-  ADC, IMU) with simulated SBUS, CRSF, iBUS and PWM receivers. 223 scenario runs follow BRINGUP.md: arming,
+  ADC, IMU) with simulated SBUS, CRSF, iBUS and PWM receivers. 255 scenario runs follow BRINGUP.md: arming,
   directions, failsafe timing, wire pulled, watchdog, timer wrap, every test mode. The SBUS PIO
   program decodes correctly at 0, ±1.5 and ±3 % baud error. See [sim/README.md](sim/README.md)
   for what the model covers and what it cannot prove.
@@ -156,8 +156,18 @@ console.
   confirms it: large stick movements arrive one frame (about 20 ms) later, centring is not delayed.
 - Battery missing: with a USB host attached and VBAT below 5.5 V (`DRIVE_USB_MIN_VBAT_MV`) for
   50 ms, the robot disarms and needs neutral sticks after the battery is back. USB alone feeds
-  almost 5 V to VBAT, enough for the motor drivers. Without a USB host there is no low-voltage
-  cut-off, and a power bank or charger is not detected.
+  almost 5 V to VBAT, enough for the motor drivers. Without a USB host this check is off, and a
+  power bank or charger is not detected.
+- Optional cut-offs in `drive` and `failsafe`, both off by default because they can stop the robot
+  during a match. Build with, for example,
+  `-DHYPERION_EXTRA_DEFINES="DRIVE_LOW_VBAT_MV=6400;DRIVE_STALL_MA=1200"`:
+  - `DRIVE_LOW_VBAT_MV`: every VBAT reading below this for `DRIVE_LOW_VBAT_MS` (1 s) disarms drive
+    and weapon. A pack recovers without load, so centred sticks can arm the robot again.
+  - `DRIVE_STALL_MA` (at most 1400): a drive motor at or above this current for `DRIVE_STALL_MS`
+    (1 s) stops until its command is zero. The other motor and the weapon keep running. Pushing
+    another robot can look like a stall.
+- `demo` needs a battery: the motors start only with VBAT above 5.3 V (`DEMO_VBAT_OK_MV`) and stop
+  below 5.15 V (`DEMO_VBAT_MIN_MV`).
 - **iBUS needs the transmitter's failsafe settings.** The protocol has no failsafe flag, and a
   FlySky receiver keeps sending after it loses the transmitter. iBUS builds therefore use an arm
   switch on CH5 by default. Its failsafe value must be "off" (-100 %): that stops drive and weapon
@@ -230,7 +240,7 @@ sim/                     Board model and scenarios that run the whole firmware o
 
 - IMU auto-invert and heading hold (the attitude filter runs only in the `demo` mode)
 - PPM input
-- Firmware current limiting and battery undervoltage cutoff using IPROPI and VBAT
+- Firmware current limiting using IPROPI (there is only the optional stall cut-off)
 - VBAT and IPROPI calibration stored in flash
 
 ## License
