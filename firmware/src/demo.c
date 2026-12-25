@@ -24,14 +24,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "attitude.h"
 #include "config.h"
 #include "console.h"
-#include "imu.h"
 #include "led.h"
 #include "motor.h"
 #include "sense.h"
-#include "core/acc_scale.h"
-#include "core/ahrs.h"
 
 #include "hardware/watchdog.h"
 #include "pico/stdio_usb.h"
@@ -39,7 +37,6 @@
 
 #define DEMO_VERSION    1
 #define TELEMETRY_MS    10
-#define IMU_RETRY_MS    1000
 #define NOTE_MAX_MS     2000
 #define NOTE_MAX_AMPL   400
 
@@ -247,17 +244,11 @@ static void led_tick(uint32_t t, bool imu_ok) {
 }
 
 void mode_demo(void) {
-    ahrs_t ahrs;
-    acc_scale_t scale;
-    imu_raw_t raw = {0};
-    bool imu_ok = false;
-    uint32_t imu_try = 0, imu_last_ms = 0;
-    uint64_t imu_last_us = 0;
-    uint32_t samples = 0, rate = 0;
+    attitude_t att;
+    uint32_t samples_sent = 0, rate = 0;
     float peak_mg = 0.0f;
 
-    ahrs_init(&ahrs);
-    acc_scale_init(&scale);
+    attitude_init(&att);
     vbat_mv = (float)sense_vbat_mv();
     low_batt = vbat_mv <= DEMO_VBAT_OK_MV;  // on USB power the motors never start
     motor_arm(true);
@@ -268,76 +259,47 @@ void mode_demo(void) {
         uint32_t t = now_ms();
         poll_commands(t);
 
-        if (!imu_ok && (imu_try == 0 || t - imu_try >= IMU_RETRY_MS)) {
-            imu_try = t ? t : 1;
-            imu_ok = imu_init();
-            if (imu_ok) {
-                ahrs_init(&ahrs);
-                imu_last_us = time_us_64();
-                imu_last_ms = t;
-            }
-        }
-        if (imu_ok && imu_data_ready()) {
-            imu_read(&raw);
-            uint64_t us = time_us_64();
-            float dt = (float)(us - imu_last_us) * 1e-6f;
-            imu_last_us = us;
-            imu_last_ms = t;
-            samples++;
-            float acc[3], gyro[3];
-            for (int i = 0; i < 3; i++) {
-                acc[i] = imu_accel_mg(raw.accel[i]) * 0.001f;
-                gyro[i] = imu_gyro_dps(raw.gyro[i]);
-            }
-            if (acc_scale_update(&scale, acc, gyro)) {
-                ahrs_init(&ahrs);
-            }
-            for (int i = 0; i < 3; i++) {
-                acc[i] *= scale.scale;
-            }
+        if (attitude_poll(&att, t)) {
+            const float *acc = att.acc_g;
             peak_mg = fmaxf(peak_mg, 1000.0f * sqrtf(acc[0] * acc[0] + acc[1] * acc[1] +
                                                      acc[2] * acc[2]));
-            ahrs_update(&ahrs, acc, gyro, dt < 0.02f ? dt : 0.02f);
-        } else if (imu_ok && t - imu_last_ms > 200) {
-            imu_ok = false;             // no data-ready for 200 ms: start over
         }
 
         if (t != last_tick) {
             motor_tick(t, t - last_tick);
-            led_tick(t, imu_ok);
+            led_tick(t, att.ok);
             last_tick = t;
         }
 
         char b[224];
         if (t - last_hello >= 1000) {
-            rate = samples * 1000u / (t - last_hello);
-            samples = 0;
+            rate = (att.samples - samples_sent) * 1000u / (t - last_hello);
+            samples_sent = att.samples;
             last_hello = t;
             snprintf(b, sizeof(b), "H,hyperion-demo,%d,%02X,%lu", DEMO_VERSION,
-                     imu_ok ? LSM6DSV_WHO_AM_I_VALUE : imu_who_am_i(), (unsigned long)rate);
+                     att.ok ? LSM6DSV_WHO_AM_I_VALUE : imu_who_am_i(), (unsigned long)rate);
             send_line(b);
         }
         if (t - last_tx >= TELEMETRY_MS) {
             last_tx = t;
             bool host_ok = host_seen && t - last_cmd_ms < DEMO_HOST_TIMEOUT_MS;
-            unsigned flags = (imu_ok ? FLAG_IMU_OK : 0u) | (ahrs.bias_ok ? FLAG_CALIBRATED : 0u) |
+            unsigned flags = (att.ok ? FLAG_IMU_OK : 0u) | (att.ahrs.bias_ok ? FLAG_CALIBRATED : 0u) |
                              (low_batt ? FLAG_LOW_BATT : 0u) | (stalled ? FLAG_STALL : 0u) |
                              (mot[0].note || mot[1].note ? FLAG_NOTE : 0u) |
                              (host_ok ? FLAG_HOST : 0u) |
                              (gpio_get(PIN_LED_STATUS) ? FLAG_LED : 0u) |
-                             (imu_part() == IMU_PART_LSM6DSV_16G || scale.scale < 1.0f ? FLAG_IMU_16G : 0u);
+                             (imu_part() == IMU_PART_LSM6DSV_16G || att.scale.scale < 1.0f ? FLAG_IMU_16G : 0u);
+            const float *q = att.ahrs.q, *acc = att.acc_g, *gyro = att.gyro_dps;
+            const float *bias = att.ahrs.bias_dps;
             snprintf(b, sizeof(b),
                      "T,%lu,%.4f,%.4f,%.4f,%.4f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%.0f,%.0f,%.0f,%.0f,"
                      "%d,%d,%.1f,%.1f,%u",
-                     (unsigned long)t, (double)ahrs.q[0], (double)ahrs.q[1], (double)ahrs.q[2],
-                     (double)ahrs.q[3], (double)(imu_accel_mg(raw.accel[0]) * scale.scale),
-                     (double)(imu_accel_mg(raw.accel[1]) * scale.scale),
-                     (double)(imu_accel_mg(raw.accel[2]) * scale.scale),
-                     (double)(imu_gyro_dps(raw.gyro[0]) - ahrs.bias_dps[0]),
-                     (double)(imu_gyro_dps(raw.gyro[1]) - ahrs.bias_dps[1]),
-                     (double)(imu_gyro_dps(raw.gyro[2]) - ahrs.bias_dps[2]), (double)peak_mg,
+                     (unsigned long)t, (double)q[0], (double)q[1], (double)q[2], (double)q[3],
+                     (double)(acc[0] * 1000.0f), (double)(acc[1] * 1000.0f),
+                     (double)(acc[2] * 1000.0f), (double)(gyro[0] - bias[0]),
+                     (double)(gyro[1] - bias[1]), (double)(gyro[2] - bias[2]), (double)peak_mg,
                      (double)vbat_mv, (double)mot[0].ma, (double)mot[1].ma, mot[0].duty,
-                     mot[1].duty, (double)sense_mcu_temp_c(), (double)imu_temp_c(raw.temp), flags);
+                     mot[1].duty, (double)sense_mcu_temp_c(), (double)imu_temp_c(att.raw.temp), flags);
             send_line(b);
             peak_mg = 0.0f;
         }

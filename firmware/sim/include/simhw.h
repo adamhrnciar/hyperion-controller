@@ -37,6 +37,7 @@ uint64_t time_us_64(void);
 absolute_time_t get_absolute_time(void);
 static inline uint32_t to_ms_since_boot(absolute_time_t t) { return (uint32_t)(t / 1000u); }
 void sleep_ms(uint32_t ms);
+void sleep_us(uint64_t us);
 void tight_loop_contents(void);
 
 // Code placed in RAM on the target.

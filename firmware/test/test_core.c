@@ -9,6 +9,7 @@
 #include "acc_scale.h"
 #include "ahrs.h"
 #include "arming.h"
+#include "assist.h"
 #include "crsf.h"
 #include "ibus.h"
 #include "mixer.h"
@@ -597,14 +598,6 @@ static void test_crsf_battery(void) {
 // --- orientation filter ---------------------------------------------------------------------
 #define IMU_DT (1.0f / 960.0f)
 
-// World "up" in sensor axes according to the filter: what a perfect accelerometer reads at rest.
-static void ahrs_up(const ahrs_t *a, float up[3]) {
-    const float *q = a->q;
-    up[0] = 2.0f * (q[1] * q[3] - q[0] * q[2]);
-    up[1] = 2.0f * (q[2] * q[3] + q[0] * q[1]);
-    up[2] = 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2]);
-}
-
 static float tilt_error_deg(const ahrs_t *a, const float acc[3]) {
     float up[3];
     ahrs_up(a, up);
@@ -736,6 +729,192 @@ static void test_acc_scale(void) {
     CHECK(run_scale(&s, 0, 0, 2, 0, 500) && s.scale == 0.5f);            // settles once at rest
 }
 
+// --- wrong attitude after a hit ------------------------------------------------------------------
+static void test_ahrs_relevel(void) {
+    const float flat[3] = {0, 0, 1}, back[3] = {0, 0, -1};
+    ahrs_t a;
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 0.9f);
+    CHECK(!ahrs_settled(&a));
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 0.2f);
+    CHECK(ahrs_settled(&a));
+    // Turned over without the gyro seeing it: in doubt at once, right again after a second.
+    run_ahrs(&a, 0, 0, -1, 0, 0, 0, 0.05f);
+    CHECK(!ahrs_settled(&a));
+    run_ahrs(&a, 0, 0, -1, 0, 0, 0, 1.0f);
+    CHECK(ahrs_settled(&a) && tilt_error_deg(&a, back) < 8.0f);
+    // The same with the sensor on edge, for every direction of "up".
+    static const float side[][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, -1}};
+    for (size_t i = 0; i < sizeof(side) / sizeof(side[0]); i++) {
+        const float *u = side[i], over[3] = {-u[0], -u[1], -u[2]};
+        ahrs_init(&a);
+        run_ahrs(&a, u[0], u[1], u[2], 0, 0, 0, 2.0f);
+        CHECK(ahrs_settled(&a) && tilt_error_deg(&a, u) < 1.0f);
+        run_ahrs(&a, over[0], over[1], over[2], 0, 0, 0, 1.5f);
+        CHECK(ahrs_settled(&a) && tilt_error_deg(&a, over) < 8.0f);
+    }
+    // Turned over, and shaken so hard that gravity is hidden: not settled until it is visible.
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 2.0f);
+    run_ahrs(&a, 0, 0, -1, 0, 0, 0, 0.16f);
+    run_ahrs(&a, 0, 0, -2, 0, 0, 0, 5.0f);
+    CHECK(!ahrs_settled(&a));
+    run_ahrs(&a, 0, 0, -1, 0, 0, 0, 1.0f);
+    CHECK(ahrs_settled(&a) && tilt_error_deg(&a, back) < 8.0f);
+    // Turned over again just before re-levelling ends: never settled on the wrong side.
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 2.0f);
+    run_ahrs(&a, 0, 0, -1, 0, 0, 0, 0.93f);
+    CHECK(!ahrs_settled(&a) && tilt_error_deg(&a, back) < 45.0f);
+    bool trusted_wrong = false;
+    for (int i = 0; i < 1920; i++) {
+        run_ahrs(&a, 0, 0, 1, 0, 0, 0, IMU_DT);
+        trusted_wrong = trusted_wrong || (ahrs_settled(&a) && tilt_error_deg(&a, flat) > 46.0f);
+    }
+    CHECK(!trusted_wrong);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 1.5f);       // the last 45 degrees go at the normal speed
+    CHECK(ahrs_settled(&a) && tilt_error_deg(&a, flat) < 8.0f);
+    // Hard driving (0.55 g sideways, just inside the 1 g gate) is not a wrong attitude.
+    ahrs_init(&a);
+    run_ahrs(&a, 0, 0, 1, 0, 0, 0, 1.5f);
+    for (int i = 0; i < 40; i++) {
+        run_ahrs(&a, i % 2 ? 0.55f : -0.55f, 0, 1, 0, 0, 0, 0.1f);
+        CHECK(ahrs_settled(&a));
+    }
+    CHECK(tilt_error_deg(&a, flat) < 10.0f);
+}
+
+// --- auto-invert and gyro steering ---------------------------------------------------------------
+static const assist_cfg_t acfg = {.auto_invert = true, .flip_s = 0.1f, .max_dps = 720.0f,
+                                  .ff = 0.5f, .kp = 1.0f, .kh = 20.0f};
+
+static assist_in_t assist_input(float up, float yaw, int16_t thr, int16_t steer) {
+    return (assist_in_t){.attitude_ok = true, .up = up, .yaw_dps = yaw, .armed = true,
+                         .gyro_on = true, .throttle = thr, .steer = steer};
+}
+
+static void run_assist(assist_t *a, assist_in_t in, int ms) {
+    for (int i = 0; i < ms; i++) {
+        assist_update(a, &acfg, &in, 0.001f);
+    }
+}
+
+static void test_auto_invert(void) {
+    assist_t a;
+    assist_init(&a);
+    run_assist(&a, assist_input(1, 0, 500, 0), 200);
+    CHECK(!a.inverted && a.throttle == 500 && a.steer == 0);
+    run_assist(&a, assist_input(-1, 0, 500, 200), 90);
+    CHECK(!a.inverted && a.throttle == 500);
+    run_assist(&a, assist_input(1, 0, 500, 200), 5);        // a short bounce starts the time again
+    run_assist(&a, assist_input(-1, 0, 500, 200), 90);
+    CHECK(!a.inverted);
+    run_assist(&a, assist_input(-1, 0, 500, 200), 15);
+    CHECK(a.inverted && a.throttle == -500 && a.steer == 200);
+    run_assist(&a, assist_input(0, 0, 500, 0), 1000);       // on its side: as before
+    CHECK(a.inverted);
+    assist_in_t in = assist_input(1, 0, 500, 0);
+    in.attitude_ok = false;                                 // no trusted attitude: as before
+    run_assist(&a, in, 1000);
+    CHECK(a.inverted && a.throttle == -500);
+    run_assist(&a, assist_input(1, 0, 1000, 0), 110);
+    CHECK(!a.inverted && a.throttle == 1000);
+
+    assist_cfg_t off = acfg;
+    off.auto_invert = false;
+    in = assist_input(-1, 0, 500, 0);
+    for (int i = 0; i < 200; i++) {
+        assist_update(&a, &off, &in, 0.001f);
+    }
+    CHECK(a.inverted && a.throttle == 500);
+}
+
+static void test_gyro_direction_check(void) {
+    assist_t a;
+    assist_init(&a);
+    // Not proven: plain steering, whatever the gyro says.
+    run_assist(&a, assist_input(1, 300, 500, 0), 1000);
+    CHECK(a.gyro == ASSIST_GYRO_CHECKING && a.steer == 0);
+    // Right turn = clockwise = negative about the top axis.
+    run_assist(&a, assist_input(1, -300, 0, 500), 200);
+    CHECK(a.gyro == ASSIST_GYRO_CHECKING && a.steer == 500);
+    run_assist(&a, assist_input(1, -300, 0, 500), 100);
+    CHECK(a.gyro == ASSIST_GYRO_READY);
+    // Centred sticks: nothing, even while something turns the robot.
+    run_assist(&a, assist_input(1, 400, 0, 0), 500);
+    CHECK(a.steer == 0 && a.throttle == 0);
+    // Not armed: nothing.
+    assist_in_t in = assist_input(1, 400, 500, 0);
+    in.armed = false;
+    run_assist(&a, in, 10);
+    CHECK(a.steer == 0);
+    // Correction pushes against the turn: turning left (positive) needs right (positive).
+    run_assist(&a, assist_input(1, 100, 500, 0), 1);
+    CHECK(a.steer == 100);
+    run_assist(&a, assist_input(1, -100, 500, 0), 1);
+    CHECK(a.steer == -100);
+    // Lost attitude or lying on its side: plain steering.
+    run_assist(&a, assist_input(0.2f, 100, 500, 50), 1);
+    CHECK(a.steer == 50);
+    in = assist_input(1, 100, 500, 50);
+    in.attitude_ok = false;
+    run_assist(&a, in, 1);
+    CHECK(a.steer == 50);
+    // The robot spins against full correction (sign of the attitude is wrong): hands back.
+    int ms = 0;
+    in = assist_input(1, 900, 500, 0);
+    while (a.gyro == ASSIST_GYRO_READY && ms < 2000) {
+        run_assist(&a, in, 1);
+        ms++;
+    }
+    CHECK(ms <= 310);
+    run_assist(&a, in, 5);
+    CHECK(a.steer == 0);
+
+    // Wired the wrong way round: never takes over, and says so.
+    assist_init(&a);
+    run_assist(&a, assist_input(1, 300, 0, 500), 1000);
+    CHECK(a.gyro == ASSIST_GYRO_WRONG_WAY && a.steer == 500);
+    // Upside down the same rate about the top axis is a right turn.
+    assist_init(&a);
+    run_assist(&a, assist_input(-1, 300, 0, 500), 100);     // follows the flip first
+    run_assist(&a, assist_input(-1, 300, 0, 500), 260);
+    CHECK(a.inverted && a.gyro == ASSIST_GYRO_READY);
+}
+
+static void test_heading_hold(void) {
+    assist_t a;
+    assist_init(&a);
+    run_assist(&a, assist_input(1, -300, 0, 500), 300);
+    CHECK(a.gyro == ASSIST_GYRO_READY);
+    // Stick released while still turning: brakes the turn, stores no heading error from it.
+    run_assist(&a, assist_input(1, -300, 500, 0), 50);
+    CHECK(a.steer == -300);
+    run_assist(&a, assist_input(1, 0, 500, 0), 10);
+    CHECK(a.steer == 0);
+    // 10 degrees to the left, then no more rate: steers right by kh * 10.
+    run_assist(&a, assist_input(1, 100, 500, 0), 100);
+    run_assist(&a, assist_input(1, 0, 500, 0), 1);
+    CHECK(a.steer >= 195 && a.steer <= 205);
+    // A large knock is limited, not wound up.
+    run_assist(&a, assist_input(1, 200, 500, 0), 150);
+    run_assist(&a, assist_input(1, 200, 500, 0), 100);
+    run_assist(&a, assist_input(1, 0, 500, 0), 1);
+    CHECK(a.steer == 500);
+    run_assist(&a, assist_input(1, -200, 500, 0), 50);      // 10 degrees back
+    run_assist(&a, assist_input(1, 0, 500, 0), 1);
+    CHECK(a.steer >= 295 && a.steer <= 305);
+    // Pinned while steering right, then the stick jumps to the left: no push to the right.
+    run_assist(&a, assist_input(1, 0, 500, 1000), 100);
+    CHECK(a.steer == 1000);
+    run_assist(&a, assist_input(1, 0, 500, -200), 1);
+    CHECK(a.steer < 0);
+    // Full stick at the full rate leaves only the direct share.
+    run_assist(&a, assist_input(1, 0, 0, 0), 1);
+    run_assist(&a, assist_input(1, -720, 0, 1000), 20);
+    CHECK(a.steer >= 499 && a.steer <= 501);
+}
+
 int main(void) {
     test_unpack_and_scale();
     test_sbus();
@@ -748,6 +927,10 @@ int main(void) {
     test_ahrs_levelling();
     test_ahrs_bias();
     test_ahrs_rotation();
+    test_ahrs_relevel();
+    test_auto_invert();
+    test_gyro_direction_check();
+    test_heading_hold();
     test_acc_scale();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

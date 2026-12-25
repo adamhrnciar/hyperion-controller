@@ -11,10 +11,11 @@ commit. What has been checked without a board:
 - All 9 modes build without warnings with Pico SDK 2.3.1 and Arm GNU Toolchain 15.2.rel1, for
   SBUS, CRSF, iBUS and PWM receiver input. Each image is about 30 to 40 KB of the 2 MB flash.
 - `test/`: host unit tests for the portable code (SBUS, CRSF and iBUS parsers, arming/failsafe state
-  machine, tank mixer, attitude filter, IMU range detection). 173 checks pass, built with
+  machine, tank mixer, attitude filter, auto-invert, gyro steering, IMU range detection). 263 checks
+  pass, built with
   `-Wall -Wextra -Werror -Wconversion`. The Makefile also turns on AddressSanitizer and UBSan.
 - `sim/`: the unchanged firmware runs on a model of the board (PIO, PWM, UART, GPIO, watchdog,
-  ADC, IMU) with simulated SBUS, CRSF, iBUS and PWM receivers. 350 scenario runs follow BRINGUP.md: arming,
+  ADC, IMU) with simulated SBUS, CRSF, iBUS and PWM receivers. 703 scenario runs follow BRINGUP.md: arming,
   directions, failsafe timing, wire pulled, watchdog, timer wrap, every test mode. The SBUS PIO
   program decodes correctly at 0, ±1.5 and ±3 % baud error. See [sim/README.md](sim/README.md)
   for what the model covers and what it cannot prove.
@@ -76,7 +77,7 @@ Host unit tests (no SDK needed) and the firmware simulator (needs `pioasm` from 
 
 ```
 make -C firmware/test
-make -C firmware/sim
+make -C firmware/sim -j4
 ```
 
 ### Build options
@@ -89,7 +90,7 @@ make -C firmware/sim
 | `PICO_PLATFORM` | `rp2350` (from the board header) | `rp2350-riscv` to build for the Hazard3 cores |
 
 Main `config.h` settings: `RC_TIMEOUT_MS` (60), channel map (`RC_CH_STEER` = CH1, `RC_CH_THROTTLE`
-= CH2, `RC_CH_WEAPON` = CH3, `RC_CH_ARM` = none, CH5 with iBUS), `RC_DEADBAND_US` (25),
+= CH2, `RC_CH_WEAPON` = CH3, `RC_CH_ARM` = none, CH5 with iBUS, `RC_CH_GYRO` = CH6), `RC_DEADBAND_US` (25),
 `ARM_NEUTRAL_HOLD_MS`
 (500), `ARM_RESUME_MS` (1000), `RC_WEAPON_ARM_MAX_US` (1100), `MOTOR_PWM_HZ` (20 kHz),
 `MOTOR_SLOW_DECAY` (1), `MOTOR_NEUTRAL_BRAKE` (0), `MOTOR_DISARMED_BRAKE` (1), `MOTOR_A_REVERSED` /
@@ -128,6 +129,50 @@ console.
   default channel order on EdgeTX/OpenTX, FrSky, FlySky and ELRS. Spektrum uses TAER: either
   remap on the transmitter or change `RC_CH_*`. If forward or right comes out reversed, reverse
   that channel on the transmitter.
+
+## IMU driving help
+
+**Status: tested on a simulated robot only. No robot has driven with it.** Do steps 11.17 to 11.19 of
+[BRINGUP.md](BRINGUP.md) with the wheels off the ground, then 11.20 to 11.23 on the ground without a
+weapon. Both functions run in the `drive` and `failsafe` modes and need the IMU. Without it, or while
+its attitude is not trusted, the robot steers without the gyro and keeps the throttle direction it had.
+
+**Auto-invert** (`AUTO_INVERT`, on by default). When the robot has been upside down for 0.1 s
+(`AUTO_INVERT_MS`), the throttle is reversed, so forward stays forward. Left and right need no
+change. On its side the robot keeps the direction it had.
+
+**Gyro steering** (`GYRO_STEER`, on while CH6 is above 1700 µs, `RC_CH_GYRO`). The steering stick sets
+a turn rate, 720 deg/s at full stick (`GYRO_MAX_DPS`). With the steering stick centred and the robot
+driving, it holds its heading. PWM input has no spare channel; build with `GYRO_STEER=2` to have it
+always on.
+
+- With both sticks centred the motors stay off, whatever the gyro reads.
+- After power-up the robot first steers without the gyro. The firmware compares the steering with the
+  measured turn. After about 0.25 s of clear steering in the right direction the gyro takes over. If
+  the robot turns the other way (motors swapped), it stays off and the console says
+  `gyro steering WRONG WAY`. The check goes on while driving: if the robot spins against the
+  correction for 0.1 to 0.3 s, plain steering comes back until the next clear turn.
+- The heading correction is limited to 25 degrees. After a larger knock the robot turns back by 25
+  degrees and keeps the rest.
+- If the IMU delivers nothing, or only zeros, for more than 10 ms, plain steering comes back at once.
+- A robot thrown over faster than 2000 deg/s, the range of the gyro, loses its attitude for a moment.
+  Gravity corrects it about a second after it is measurable again. Until then the gyro does not steer,
+  and the throttle direction can be wrong.
+
+**Mounting** (`IMU_UP_AXIS`). The default 3 is right for a board lying flat with the components up,
+turned in any direction. Use -3 for components down, and 1, 2, -1 or -2 for a board standing on edge.
+**A wrong value also affects auto-invert, which is on by default:** with the default and the components
+down, the robot believes it is upside down and drives backwards. The status line must say `upright` while
+the robot stands on its wheels.
+
+| Simulated robot | Without gyro | With gyro |
+|---|---|---|
+| Right motor 15 % weaker, 2 s straight at 58 % | 124 degrees off course | 2.5 degrees |
+| The same hit while driving straight, 1 s later | 60 degrees off course | 19 degrees |
+
+The controller stayed stable on simulated robots with 0.5 to 2 times the turning speed and 0.5 to 2.5
+times the motor lag it was tuned on. Real robots add backlash, wheel slip and weapon vibration. If a
+robot wags its tail, halve `GYRO_KH`, then `GYRO_KP`.
 
 ## Safety behaviour
 
@@ -218,6 +263,7 @@ src/motor.c              DRV8231A PWM driver with arming gate, slow/fast decay
 src/servo_out.c          50 Hz pulses on PWM1–4
 src/sense.c              VBAT, IPROPI current, MCU temperature
 src/imu.c                LSM6DSV32X / LSM6DSV16X SPI driver
+src/attitude.c           IMU start-up and retries, feeds the attitude filter
 src/rc_input.c           Receiver backend selection and latest-frame store
 src/sbus_rx.pio          PIO UART receiver (8 data + parity bits), input inverted in the pad
 src/sbus_pio.c           SBUS backend: PIO RX FIFO drained in the PIO interrupt
@@ -226,7 +272,7 @@ src/ibus_uart.c          iBUS backend on UART0 at 115200 baud
 src/rc_pwm.c             Servo-pulse backend (CH1 RC_RX, CH2 RC_TX) with GPIO edge interrupts
 src/led.h                Status LED patterns
 src/core/                Portable, host-tested: SBUS/CRSF/iBUS parsers, arming, mixer, 11-bit unpacking,
-                         attitude filter, IMU range detection
+                         attitude filter, auto-invert and gyro steering, IMU range detection
 test/                    Host unit tests for src/core
 sim/                     Board model and scenarios that run the whole firmware on the host
 ```
@@ -251,7 +297,6 @@ sim/                     Board model and scenarios that run the whole firmware o
 
 ## Not done yet
 
-- IMU auto-invert and heading hold (the attitude filter runs only in the `demo` mode)
 - PPM input
 - Firmware current limiting using IPROPI (there is only the optional stall cut-off)
 - VBAT and IPROPI calibration stored in flash

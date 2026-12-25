@@ -172,6 +172,65 @@
 #error "DRIVE_STALL_MA is too close to the 1470 mA driver limit to ever trigger"
 #endif
 
+// --- IMU driving help ------------------------------------------------------------
+// Which axis printed on the LSM6DSV32X points up while the robot stands on its wheels:
+// 1 = X, 2 = Y, 3 = Z, negative = that axis points down. 3 = board flat, components up;
+// -3 = board flat, components down. The direction of the board in the plane does not matter.
+#ifndef IMU_UP_AXIS
+#define IMU_UP_AXIS             3
+#endif
+#if IMU_UP_AXIS < -3 || IMU_UP_AXIS > 3 || IMU_UP_AXIS == 0
+#error "IMU_UP_AXIS must be 1, 2, 3, -1, -2 or -3"
+#endif
+// 1 = reverse the throttle while the robot lies upside down, so the sticks work as before.
+#ifndef AUTO_INVERT
+#define AUTO_INVERT             1
+#endif
+// Upside down (or upright again) for this long before the throttle changes.
+#ifndef AUTO_INVERT_MS
+#define AUTO_INVERT_MS          100
+#endif
+// Gyro steering: the steering stick sets the turn rate and the robot holds its heading while it
+// drives straight. 0 = never, 1 = while channel RC_CH_GYRO is on, 2 = always (PWM input has no
+// spare channel for a switch).
+#ifndef GYRO_STEER
+#define GYRO_STEER              1
+#endif
+#ifndef RC_CH_GYRO
+#define RC_CH_GYRO              5       // CH6, on above RC_GYRO_THRESHOLD_US
+#endif
+#ifndef RC_GYRO_THRESHOLD_US
+#define RC_GYRO_THRESHOLD_US    1700
+#endif
+#if GYRO_STEER < 0 || GYRO_STEER > 2
+#error "GYRO_STEER must be 0, 1 or 2"
+#endif
+#if AUTO_INVERT_MS < 0
+#error "AUTO_INVERT_MS must not be negative"
+#endif
+#if GYRO_STEER == 1 && (RC_CH_GYRO == RC_CH_ARM || RC_CH_GYRO == RC_CH_WEAPON || \
+                        RC_CH_GYRO == RC_CH_STEER || RC_CH_GYRO == RC_CH_THROTTLE)
+#error "RC_CH_GYRO is already used for something else: choose another channel or GYRO_STEER=0"
+#endif
+// Turn rate at full steering stick, deg/s. The gyro measures up to 2000.
+#ifndef GYRO_MAX_DPS
+#define GYRO_MAX_DPS            720
+#endif
+#if GYRO_MAX_DPS <= 0 || GYRO_MAX_DPS > 2000
+#error "GYRO_MAX_DPS must be 1 to 2000"
+#endif
+// Controller, tuned on the simulated robot only. If a real robot wags its tail, halve GYRO_KH first,
+// then GYRO_KP. GYRO_FF is the share of the stick that goes straight to the motors.
+#ifndef GYRO_FF
+#define GYRO_FF                 0.5f
+#endif
+#ifndef GYRO_KP
+#define GYRO_KP                 1.0f    // permille of motor command per deg/s
+#endif
+#ifndef GYRO_KH
+#define GYRO_KH                 20.0f   // permille of motor command per degree
+#endif
+
 // --- PWM output pads -------------------------------------------------------------
 // Pulse width sent while disarmed or in failsafe. 0 = no pulses (most ESCs disarm).
 #ifndef SERVO_FAILSAFE_US

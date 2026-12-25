@@ -9,6 +9,12 @@
 #define KP_START        8.0f    // fast levelling right after power-up
 #define START_S         1.0f
 #define ACC_GATE_G      0.15f   // trust the accelerometer only when |a| is this close to 1 g
+// Driving forces tilt an accelerometer reading that passes the gate by at most 30 degrees. More
+// than 45 degrees off for WRONG_S means that the estimate itself is wrong: level fast again.
+#define WRONG_COS       0.7f
+#define WRONG_S         0.15f
+#define RELEVEL_S       0.8f
+#define DOUBT_S         0.03f   // not settled after this much contradiction
 
 #define STILL_WIN_S     0.5f
 #define STILL_RANGE_DPS 2.0f    // peak-to-peak rate allowed in a still window
@@ -61,6 +67,17 @@ static void track_bias(ahrs_t *a, const float gyro[3], bool acc_ok, float dt) {
     window_reset(a);
 }
 
+void ahrs_up(const ahrs_t *a, float up[3]) {
+    const float *q = a->q;
+    up[0] = 2.0f * (q[1] * q[3] - q[0] * q[2]);
+    up[1] = 2.0f * (q[0] * q[1] + q[2] * q[3]);
+    up[2] = q[0] * q[0] - q[1] * q[1] - q[2] * q[2] + q[3] * q[3];
+}
+
+bool ahrs_settled(const ahrs_t *a) {
+    return a->age_s >= START_S && a->relevel_s <= 0.0f && a->wrong_s < DOUBT_S;
+}
+
 void ahrs_update(ahrs_t *a, const float acc[3], const float gyro[3], float dt) {
     float norm = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
     bool acc_ok = fabsf(norm - 1.0f) < ACC_GATE_G;
@@ -75,23 +92,39 @@ void ahrs_update(ahrs_t *a, const float acc[3], const float gyro[3], float dt) {
     bool starting = a->age_s < START_S;
     if (acc_ok || (starting && norm > 0.5f)) {
         float ax = acc[0] / norm, ay = acc[1] / norm, az = acc[2] / norm;
-        // World "up" seen from the sensor, according to the current estimate.
-        float vx = 2.0f * (q[1] * q[3] - q[0] * q[2]);
-        float vy = 2.0f * (q[0] * q[1] + q[2] * q[3]);
-        float vz = q[0] * q[0] - q[1] * q[1] - q[2] * q[2] + q[3] * q[3];
-        float kp = starting ? KP_START : KP_RUN;
+        float up[3];
+        ahrs_up(a, up);
+        float vx = up[0], vy = up[1], vz = up[2];
+        float agree = vx * ax + vy * ay + vz * az;
+        if (!starting && a->relevel_s <= 0.0f) {
+            a->wrong_s = agree < WRONG_COS ? a->wrong_s + dt : 0.0f;
+            if (a->wrong_s >= WRONG_S) {
+                a->wrong_s = 0.0f;
+                a->relevel_s = RELEVEL_S;
+            }
+        }
+        float kp = starting || a->relevel_s > 0.0f ? KP_START : KP_RUN;
         float ex = ay * vz - az * vy;
         float ey = az * vx - ax * vz;
         float ez = ax * vy - ay * vx;
-        if (vx * ax + vy * ay + vz * az < -0.99f) {
-            ex += 0.2f;     // exactly upside down: the cross product vanishes, give it a push
+        if (agree < -0.99f) {
+            // Exactly upside down the cross product vanishes: push about an axis across "up".
+            if (fabsf(vx) < 0.7f) {
+                ex += 0.2f;
+            } else {
+                ey += 0.2f;
+            }
         }
         w[0] += kp * ex;
         w[1] += kp * ey;
         w[2] += kp * ez;
-    }
-    if (starting) {
-        a->age_s += dt;
+        // Both times run only while gravity is visible, and re-levelling ends only once the
+        // estimate agrees with it.
+        if (starting) {
+            a->age_s += dt;
+        } else if (a->relevel_s > dt || agree >= WRONG_COS) {
+            a->relevel_s = fmaxf(a->relevel_s - dt, 0.0f);
+        }
     }
 
     float h = 0.5f * dt;

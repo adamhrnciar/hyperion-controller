@@ -2,10 +2,13 @@
 #include "drive.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
+#include "attitude.h"
 #include "config.h"
 #include "console.h"
 #include "core/arming.h"
+#include "core/assist.h"
 #include "core/mixer.h"
 #include "led.h"
 #include "motor.h"
@@ -19,13 +22,15 @@
 
 #define LOOP_PERIOD_US  1000
 #define TELEMETRY_MS    500
-#define STATUS_LINE_MAX 160
+#define STATUS_LINE_MAX 200
+#define IMU_STALE_MS    10      // older gyro data must not steer
 // A single low frame is held for up to RC_TIMEOUT_MS and must not unlock the weapon.
 #define WEAPON_LOW_MS   (RC_TIMEOUT_MS + 40)
 
 _Static_assert(RC_CH_STEER >= 0 && RC_CH_STEER < RC_MAX_CHANNELS, "RC_CH_STEER out of range");
 _Static_assert(RC_CH_THROTTLE >= 0 && RC_CH_THROTTLE < RC_MAX_CHANNELS, "RC_CH_THROTTLE out of range");
 _Static_assert(RC_CH_WEAPON >= 0 && RC_CH_WEAPON < RC_MAX_CHANNELS, "RC_CH_WEAPON out of range");
+_Static_assert(GYRO_STEER != 1 || (RC_CH_GYRO >= 0 && RC_CH_GYRO < RC_MAX_CHANNELS), "RC_CH_GYRO out of range");
 _Static_assert(SERVO_FAILSAFE_US <= RC_WEAPON_ARM_MAX_US, "SERVO_FAILSAFE_US would run the weapon while disarmed");
 
 // PWM input carries only CH1/CH2; the other channels are filler, never sent to the weapon.
@@ -90,7 +95,42 @@ static int16_t stall_guard(motor_id_t m, int16_t cmd, uint32_t now_ms) {
 #endif
 }
 
+static bool gyro_switch_on(const rc_frame_t *f) {
+#if GYRO_STEER == 1
+    return RC_CH_GYRO < f->count && f->us[RC_CH_GYRO] >= RC_GYRO_THRESHOLD_US;
+#else
+    (void)f;
+    return GYRO_STEER == 2;
+#endif
+}
+
+// Attitude along the robot's own top axis.
+static void read_attitude(const attitude_t *att, uint32_t now_ms, assist_in_t *in) {
+    const int axis = abs(IMU_UP_AXIS) - 1;
+    const float sign = IMU_UP_AXIS > 0 ? 1.0f : -1.0f;
+    float up[3];
+    ahrs_up(&att->ahrs, up);
+    in->attitude_ok = att->ok && ahrs_settled(&att->ahrs) && now_ms - att->last_ms <= IMU_STALE_MS;
+    in->up = sign * up[axis];
+    in->yaw_dps = sign * (att->gyro_dps[axis] - att->ahrs.bias_dps[axis]);
+}
+
 void drive_run(bool verbose) {
+    static const assist_cfg_t assist_cfg = {
+        .auto_invert = AUTO_INVERT,
+        .flip_s = AUTO_INVERT_MS * 0.001f,
+        .max_dps = GYRO_MAX_DPS,
+        .ff = GYRO_FF,
+        .kp = GYRO_KP,
+        .kh = GYRO_KH,
+    };
+    static attitude_t att;
+    assist_t assist;
+    assist_init(&assist);
+    attitude_init(&att);
+    bool inverted_was = false;
+    assist_gyro_t gyro_was = ASSIST_GYRO_OFF;
+    uint32_t last_pass_us = time_us_32();
     arming_t arm;
     arming_init(&arm, ARM_NEUTRAL_HOLD_MS, ARM_RESUME_MS);
     arm_state_t prev = arm.state;
@@ -143,9 +183,20 @@ void drive_run(bool verbose) {
         arming_update(&arm, &in, now);
         motor_arm(arming_motors_enabled(&arm));
 
+        assist_in_t assist_in = {
+            .armed = arming_motors_enabled(&arm),
+            .gyro_on = link_ok && gyro_switch_on(&f),
+            .throttle = thr,
+            .steer = steer,
+        };
+        read_attitude(&att, now, &assist_in);
+        float dt = (float)(loop_start - last_pass_us) * 1e-6f;
+        last_pass_us = loop_start;
+        assist_update(&assist, &assist_cfg, &assist_in, dt < 0.02f ? dt : 0.02f);
+
         if (arming_motors_enabled(&arm)) {
             int16_t left, right;
-            mixer_tank(thr, steer, &left, &right);
+            mixer_tank(assist.throttle, assist.steer, &left, &right);
             const motor_id_t left_m = MOTOR_LEFT == 0 ? MOTOR_A : MOTOR_B;
             const motor_id_t right_m = MOTOR_LEFT == 0 ? MOTOR_B : MOTOR_A;
             motor_set(left_m, stall_guard(left_m, left, now));
@@ -163,6 +214,9 @@ void drive_run(bool verbose) {
         }
 
         led_show_arm_state(arm.state, now);
+
+        // After the outputs: starting the IMU takes a few ms.
+        attitude_poll(&att, now);
 
         // Log only after the outputs are set: a slow terminal blocks printf for some ms.
         if (no_battery != no_battery_was) {
@@ -187,6 +241,17 @@ void drive_run(bool verbose) {
         }
         if (verbose && link_ok != link_was_ok) {
             printf("%10lu ms  link %s\n", (unsigned long)now, link_ok ? "UP" : "DOWN");
+        }
+        if (assist.inverted != inverted_was && console_has_room(STATUS_LINE_MAX)) {
+            printf("%10lu ms  robot %s\n", (unsigned long)now,
+                   assist.inverted ? "upside down" : "upright");
+            inverted_was = assist.inverted;
+        }
+        if (assist.gyro != gyro_was && console_has_room(STATUS_LINE_MAX)) {
+            printf("%10lu ms  gyro steering %s%s\n", (unsigned long)now, assist_gyro_name(assist.gyro),
+                   assist.gyro == ASSIST_GYRO_WRONG_WAY
+                       ? ": the robot turns against the stick, check the motor wiring" : "");
+            gyro_was = assist.gyro;
         }
         prev = arm.state;
         link_was_ok = link_ok;
@@ -213,11 +278,13 @@ void drive_run(bool verbose) {
             rc_stats_t st;
             rc_input_stats(&st);
             printf("%10lu ms  %-12s thr %5d steer %5d  A %4lu mA  B %4lu mA  VBAT %5lu mV  "
-                   "frames %lu err %lu\n",
+                   "frames %lu err %lu  %s gyro %s\n",
                    (unsigned long)now, arming_state_name(arm.state), thr, steer,
                    (unsigned long)sense_motor_ma(MOTOR_A), (unsigned long)sense_motor_ma(MOTOR_B),
                    (unsigned long)sense_vbat_mv(), (unsigned long)st.frames,
-                   (unsigned long)st.errors);
+                   (unsigned long)st.errors,
+                   !att.ok ? "no IMU" : assist.inverted ? "inverted" : "upright",
+                   assist_gyro_name(assist.gyro));
         }
 
         // A new frame starts the next pass at once, so the sticks do not wait for the period.

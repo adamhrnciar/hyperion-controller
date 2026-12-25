@@ -91,6 +91,7 @@ extern double sim_mcu_temp_c;
 
 typedef struct {
     bool fitted;                        // false = no answer on SPI (MISO floats high)
+    bool dead_miso;                     // MISO broken: all reads give 0, INT1 still works
     double acc_mg[3], gyro_dps[3], temp_c;
     uint32_t reset_us;                  // how long SW_RESET stays set
     uint8_t ctrl8_reset;                // 0x04 = LSM6DSV32X, 0x00 = LSM6DSV16X or LSM6DSV

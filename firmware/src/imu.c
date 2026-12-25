@@ -119,10 +119,10 @@ bool imu_init(void) {
     imu_write_reg(REG_CTRL3, CTRL3_SW_RESET);
     int tries = 0;
     while (imu_read_reg(REG_CTRL3) & CTRL3_SW_RESET) {
-        if (++tries > 10) {
+        if (++tries > 100) {
             return false;
         }
-        sleep_ms(1);
+        sleep_us(100);      // the part needs about 50 us; the control loop waits meanwhile
     }
 
     // Only the reset value identifies the part: before the reset, CTRL8 still holds whatever

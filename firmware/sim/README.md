@@ -5,7 +5,7 @@ the parts that the host unit tests in `../test` cannot reach (interrupts, timing
 modes) without a board.
 
 ```
-make -C firmware/sim                        # all variants, about 1 minute
+make -C firmware/sim -j4                    # all variants, 4 at a time
 make -C firmware/sim PIOASM=/path/to/pioasm # if the firmware was never built here
 build/failsafe_sbus -v dropout              # one scenario, with the firmware console
 ```
@@ -31,6 +31,11 @@ virtual time, counted in 150 MHz system-clock ticks:
 | IMU | LSM6DSV32X, or a ±16 g LSM6DSV16X/LSM6DSV: registers used by the driver: WHO_AM_I, software reset, IF_INC, ODR, full scales, data-ready on INT1, output data in the configured scale. |
 | DRV8231A | From the two input pads: share of each PWM period spent driving forward, reverse, braking and coasting. A floating input reads low (100 kΩ pull-down). |
 
+For the IMU driving help `scenarios.c` also has a simple robot: two wheels with motor lag, a body that
+turns with their difference, can be rolled over, pushed and turned by a hit, and gives the IMU model the
+rates and accelerations that belong to it. Its turning speed and motor lag are assumed
+(`BOT_YAW_DPS`, `BOT_TAU_S`), not measured on a robot. Wheel slip and backlash are not modelled.
+
 Receiver models in `scenarios.c` produce the signals: SBUS as a waveform on the RC_RX pad
 (100000 baud, 8E2, inverted), CRSF as bytes at 420000 baud with link statistics, iBUS as
 bytes at 115200 baud, PWM as servo pulses on both pads. Each can lose the link in three ways: output
@@ -45,6 +50,8 @@ Each scenario runs in its own process. `make` builds one binary per mode and pro
 | `drive_sbus`, `drive_ibus` | `drive` mode | the same without the watchdog key |
 | `cutoff_sbus` | `drive` with `DRIVE_LOW_VBAT_MV=6400` and `DRIVE_STALL_MA=1200` | plus the optional low-battery and stall cut-offs |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
+| `gyro_pwm` | `drive` with `GYRO_STEER=2` over PWM | the same with gyro steering always on |
+| `mount_down`, `mount_edge` | `drive` with `IMU_UP_AXIS` -3 and 1 | the same with the board mounted upside down and on edge |
 | `reversible_esc` | `failsafe` with `RC_WEAPON_ARM_MAX_US=1550` | the same as `failsafe_sbus` with the weapon stop at centre |
 | `armswitch_crsf` | the same over CRSF | plus a switch-off during a stalled USB print |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |

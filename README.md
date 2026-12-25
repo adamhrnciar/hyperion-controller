@@ -24,7 +24,7 @@ supply are not tested yet, so do not put it in a robot.**
 | PCB design | v1.2 done: DRC and schematic parity clean, [pre-order review](docs/v1.2-preorder-review-2026-11-13.md) |
 | Boards | Sponsored by PCBWay and CircuitNinja. 4 assembled boards from PCBWay and bare v1.2 PCBs have arrived |
 | Bring-up | In progress. Results of board 1 (2026-12-21): [firmware/BRINGUP.md](firmware/BRINGUP.md#results-board-1-2026-12-21) |
-| Firmware | Builds for all 9 modes. 168 host unit checks and the board simulator pass. The `blink`, `adc`, `imu` and `motor` modes have run on board 1 |
+| Firmware | Builds for all 9 modes. 263 host unit checks and the board simulator pass. The `blink`, `adc`, `imu` and `motor` modes have run on board 1 |
 | Test jig | 3D-printed pogo-pin jig designed in FreeCAD ([hardware/jig](hardware/jig)); pin-hole sizes tuned with test prints |
 
 ## Block diagram
@@ -62,7 +62,7 @@ flowchart LR
 | Rails | 5 V buck (LMR51610) for the receiver and PWM header; 3.3 V LDO (ME6211) |
 | Receiver input | UART/RC pads for ELRS/CRSF, SBUS, iBUS and PPM, with 5 V supply. Firmware supports SBUS (PIO), CRSF and iBUS (UART) and 2-channel PWM |
 | Outputs | 4 PWM pads (weapon ESC, servo, spare), each with 5 V and GND |
-| IMU | LSM6DSV32X (±32 g, gyro) on SPI, for auto-invert and heading hold (planned) |
+| IMU | LSM6DSV32X (±32 g, gyro) on SPI, for auto-invert and gyro steering (simulated only so far) |
 | Programming | USB pads (UF2 bootloader, BOOT pad) and SWD pads |
 | Board | 34 × 28 mm, 2 layers, 1.6 mm FR-4, 0.2 mm track/space, 0.3 mm drill. Battery and motor pads on the edge |
 
@@ -110,8 +110,8 @@ Flash a `.uf2` over USB with the BOOT pad shorted at power-up (UF2 bootloader), 
 ## Testing without hardware
 
 ```sh
-make -C firmware/test     # host unit tests: SBUS/CRSF/iBUS parsers, arming/failsafe, mixer, attitude (173 checks)
-make -C firmware/sim      # unchanged firmware on a model of the board (needs pioasm from the build)
+make -C firmware/test     # host unit tests: SBUS/CRSF/iBUS parsers, arming/failsafe, mixer, attitude, auto-invert, gyro steering (263 checks)
+make -C firmware/sim -j4  # unchanged firmware on a model of the board (needs pioasm from the build)
 build/failsafe_sbus -v dropout   # run one scenario with the firmware console (inside firmware/sim)
 ```
 
@@ -133,12 +133,17 @@ Done:
   A dropout shorter than 1 s during a match resumes driving at once.
 - Tank mixing, DRV8231A drive, weapon ESC output on PWM1
 - IMU, battery voltage and motor current readout
+- Auto-invert: when the robot lands on its back, the sticks keep working as before. On by default
+- Gyro steering, switched on with CH6: the stick sets the turn rate, and the robot holds its heading
+  while driving straight, also with unequal motors or after a hit. It takes over only after normal
+  steering has shown that the robot turns the way it is told, and it never moves a motor while the
+  sticks are centred. Tested on a simulated robot only, see
+  [firmware/README.md](firmware/README.md#imu-driving-help)
 - Battery voltage and motor current telemetry to the transmitter (CRSF)
 - Bring-up test modes, including a stall test for the drivers' thermal shutdown
 
 Planned:
 - PPM input
-- IMU auto-invert and heading hold
 
 ## Building a board
 

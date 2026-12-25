@@ -6,7 +6,7 @@ CC      ?= cc
 CFLAGS  ?= -std=c11 -O1 -g -Wall -Wextra -Werror -Wconversion -Wno-sign-conversion
 CORE    := ../src/core
 SRCS    := test_core.c $(CORE)/rc.c $(CORE)/sbus.c $(CORE)/crsf.c $(CORE)/ibus.c $(CORE)/arming.c \
-           $(CORE)/mixer.c $(CORE)/ahrs.c $(CORE)/acc_scale.c
+           $(CORE)/mixer.c $(CORE)/ahrs.c $(CORE)/acc_scale.c $(CORE)/assist.c
 BUILD   := build
 
 .PHONY: test clean

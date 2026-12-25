@@ -33,6 +33,7 @@ set(HYPERION_SOURCES
         src/servo_out.c
         src/sense.c
         src/imu.c
+        src/attitude.c
         src/rc_input.c
         src/sbus_pio.c
         src/crsf_uart.c
@@ -45,6 +46,7 @@ set(HYPERION_SOURCES
         src/core/acc_scale.c
         src/core/ahrs.c
         src/core/arming.c
+        src/core/assist.c
         src/core/mixer.c
 )
 

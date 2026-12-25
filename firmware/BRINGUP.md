@@ -299,6 +299,13 @@ limit 1 A, receiver bound and set to "No pulses" failsafe if it supports it.
 | 11.14 | Battery and USB connected, driving at about 30 %: disconnect the battery, wait 2 s, reconnect with the stick held | Motors stop when the battery goes. They stay off after it is back until the sticks are centred. |
 | 11.15 | PWM receiver: pull the CH2 wire about 20 times at standstill, sticks centred, and watch the wheels | No jump. A cut of less than 150 µs can still give a short twitch. |
 | 11.16 | SWD probe attached, driving at about 30 %: halt the CPU | The board resets within 250 ms and the motors coast. |
+| 11.17 | Wheels off the ground, robot the right way up. Then turn it onto its back, wait 1 s, right stick up | The right way up the status line says `upright`. If it says `inverted` or changes with the direction the robot points, correct `IMU_UP_AXIS` first, not the motor wires. On its back: `robot upside down`, and both motors turn the other way than in 11.12. Back again: `robot upright`, direction as in 11.12. |
+| 11.18 | Wheels off the ground, stick up: hold the robot on its side, then tip it over and back within 0.1 s | The direction does not change. |
+| 11.19 | Wheels off the ground, CH6 on, sticks centred: turn the robot quickly by hand in every direction | No motor moves. The status line shows `gyro checking`. |
+| 11.20 | On the ground, no weapon, 2 m of clear space, a finger on the arm switch, or on the transmitter power if there is none. CH6 on, turn right at more than half stick for 1 s | `gyro steering ready`. `WRONG WAY`: check the motor sides and the steering channel (11.12). Still `checking` after a clear turn: check `IMU_UP_AXIS` (11.17). |
+| 11.21 | Drive straight for 2 m with CH6 off, then on. Repeat upside down if the robot can drive that way | With CH6 on the robot keeps its heading and does not wag. Note both sideways errors. |
+| 11.22 | CH6 on, full steering stick | Turns at a steady rate, and stops turning when the stick is released with some throttle. |
+| 11.23 | CH6 on, gyro ready. Repeat 11.4 on the ground while driving straight. Then lift the robot, wheels free, 30 % throttle, and repeat 11.6 | Same stop as without the gyro. |
 
 The goal is the shortest possible stop time. Most of it is the receiver's own failsafe delay, so
 set the receiver to "No pulses" where possible and compare receivers using the 11.4 total.
@@ -532,5 +539,7 @@ Board ID: __________ Date: __________ Tester: __________ Firmware commit: ______
 | 11.10 | Power ramp | no twitch | | | |
 | 11.12 | Direction and steering | as specified | | | |
 | 11.13 | Short dropout resume | resumes < 1 s, neutral after 2 s | | | |
+| 11.17–11.18 | Auto-invert | direction follows the side, not a bump | | | |
+| 11.19–11.23 | Gyro steering | as specified | without: cm with: cm | | |
 | 12 | Thermal series | see thermal table | | | |
 | 13 | Reverse polarity (optional) | < 1 mA, survives | | | |

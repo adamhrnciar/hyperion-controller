@@ -23,6 +23,8 @@
 #include "../src/motor.h"
 #include "../src/pins.h"
 
+#define IS_DRIVE (HYPERION_MODE == HYPERION_MODE_DRIVE || HYPERION_MODE == HYPERION_MODE_FAILSAFE)
+
 int firmware_main(void);
 static void fw(void) { firmware_main(); }
 
@@ -278,6 +280,9 @@ static void rx_power(bool on) {
     }
 }
 
+static bool gyro_switch __attribute__((unused));     // RC_CH_GYRO
+#define HAVE_GYRO (GYRO_STEER == 2 || (GYRO_STEER == 1 && RC_PROTOCOL != RC_PROTOCOL_PWM))
+
 static void sticks(uint16_t steer, uint16_t throttle, uint16_t weapon) {
     for (int i = 0; i < 16; i++) {
         rx.ch[i] = 1500;
@@ -289,12 +294,91 @@ static void sticks(uint16_t steer, uint16_t throttle, uint16_t weapon) {
 #if RC_CH_ARM >= 0
     rx.ch[RC_CH_ARM] = 2000;
 #endif
+#if GYRO_STEER == 1
+    rx.ch[RC_CH_GYRO] = gyro_switch ? 2000 : 1000;
+#endif
 #else
     (void)weapon;
 #endif
 }
 
+// --- robot model: two wheels, a body that turns, and what the IMU on it measures ----------------
+// Robot axes: x forward, y left, z out of the top. Assumed values, not measured on a robot.
+#ifndef BOT_YAW_DPS
+#define BOT_YAW_DPS     1500.0  // both wheels at full speed in opposite directions
+#endif
+#define BOT_SPEED_MS    1.5     // both wheels at full speed forward
+#ifndef BOT_TAU_S
+#define BOT_TAU_S       0.08    // driven or braked
+#endif
+#define BOT_COAST_TAU_S 0.30
+
+static struct {
+    double wheel[2];        // left, right: -1..1, positive = forward with the robot upright
+    double right_gain;      // the right motor is this much weaker
+    bool swapped;           // left and right motor connected the wrong way round
+    double roll, roll_dps;  // degrees; 180 = upside down
+    double push_dps;        // something turns the robot, clockwise from above
+    double turn_dps;        // clockwise from above
+    double heading;         // clockwise from above, degrees
+    double speed;           // along the robot's nose, m/s
+    double top_dps;         // largest |turn_dps| since it was cleared
+} bot = {.right_gain = 1.0};
+
+static double bot_noise(double amplitude) {
+    static uint32_t r = 1;
+    r = r * 1664525u + 1013904223u;
+    return amplitude * ((double)(r >> 8) / 8388608.0 - 1.0);
+}
+
+static void bot_imu(double acc_x_g, double yaw_dps) {
+    double a = bot.roll * M_PI / 180.0;
+    double acc[3] = {acc_x_g * 1000.0, 1000.0 * sin(a), 1000.0 * cos(a)};
+    double shake = fabs(bot.speed) > 0.05 || fabs(bot.turn_dps) > 20 ? 5.0 : 0.05;
+    double gyro[3] = {bot.roll_dps + bot_noise(shake), bot_noise(shake), yaw_dps + bot_noise(shake)};
+    // Mounting: sensor axis `up` lies along the robot's z axis, the others follow in order.
+    const int up = abs(IMU_UP_AXIS) - 1;
+    const double sign = IMU_UP_AXIS > 0 ? 1.0 : -1.0;
+    sim_imu.acc_mg[up] = sign * acc[2];
+    sim_imu.acc_mg[(up + 1) % 3] = acc[0];
+    sim_imu.acc_mg[(up + 2) % 3] = sign * acc[1];
+    sim_imu.gyro_dps[up] = sign * gyro[2];
+    sim_imu.gyro_dps[(up + 1) % 3] = gyro[0];
+    sim_imu.gyro_dps[(up + 2) % 3] = sign * gyro[1];
+}
+
+static void bot_tick(void *arg) {
+    (void)arg;
+    const double dt = 0.001;
+    for (int side = 0; side < 2; side++) {
+        bool left = (side == 0) != bot.swapped;
+        bridge_t b = sim_bridge(left == (MOTOR_LEFT == 0) ? 0 : 1);
+        double u = (b.fwd - b.rev) / 1000.0 * (side == 1 ? bot.right_gain : 1.0);
+        bot.wheel[side] += (u - bot.wheel[side]) * dt / (b.coast == 1000 ? BOT_COAST_TAU_S : BOT_TAU_S);
+    }
+    bot.roll += bot.roll_dps * dt;
+    double c = cos(bot.roll * M_PI / 180.0);
+    // Upside down the ground touches the other side of the wheels, so each side of the robot
+    // moves the other way. On its side no wheel drives it.
+    double grip = c > 0.5 ? 1.0 : c < -0.5 ? -1.0 : 0.0;
+    double vl = grip * bot.wheel[0], vr = grip * bot.wheel[1];
+    double speed = (vl + vr) / 2.0 * BOT_SPEED_MS;
+    double yaw = (vr - vl) / 2.0 * BOT_YAW_DPS;         // about the robot's top axis
+    double from_above = c >= 0 ? 1.0 : -1.0;
+    yaw -= from_above * bot.push_dps;
+    bot.turn_dps = -from_above * yaw;
+    bot.heading += bot.turn_dps * dt;
+    bot.top_dps = fmax(bot.top_dps, fabs(bot.turn_dps));
+    double acc_x = (speed - bot.speed) / dt / 9.81;
+    bot.speed = speed;
+    bot_imu(acc_x, yaw);
+    sim_at(sim_now() + MS(1), bot_tick, NULL);
+}
+
 static void start(bool tx_on) {
+#if IS_DRIVE
+    bot_imu(0, 0);
+#endif
     rx.period_us = RC_PROTOCOL == RC_PROTOCOL_SBUS ? 9000 : RC_PROTOCOL == RC_PROTOCOL_CRSF ? 4000
                  : RC_PROTOCOL == RC_PROTOCOL_IBUS ? 7000 : 20000;
     sticks(1500, 1500, 1000);
@@ -311,7 +395,6 @@ static void boot_armed(void) {
 }
 
 #define HAVE_WEAPON (RC_PROTOCOL != RC_PROTOCOL_PWM)
-#define IS_DRIVE (HYPERION_MODE == HYPERION_MODE_DRIVE || HYPERION_MODE == HYPERION_MODE_FAILSAFE)
 #define FRAME_MS ((double)rx.period_us / 1000.0)
 
 #if IS_DRIVE
@@ -1274,6 +1357,313 @@ static void s_pwm_ch1_wire_break(void) { pwm_wire_break(0); }
 static void s_pwm_ch2_wire_break(void) { pwm_wire_break(1); }
 #endif
 
+// --- IMU driving help -------------------------------------------------------------------------
+static void bot_boot(double roll) {
+    bot.roll = roll;
+    bot_tick(NULL);
+    start(true);
+    sim_run_ms(1500);           // the attitude filter needs its first second
+    EXPECT(armed_now(), "not armed");
+}
+
+static void bot_roll(double degrees, double dps) {
+    bot.roll_dps = degrees > 0 ? dps : -dps;
+    sim_run_ms((uint32_t)lround(fabs(degrees) / dps * 1000.0));
+    bot.roll_dps = 0;
+}
+
+#if AUTO_INVERT
+// Forward must stay forward and right must stay right, whichever side is up.
+static void expect_sticks_work(const char *what) {
+    sticks(1500, 1800, 1000);
+    sim_run_ms(500);
+    EXPECT(bot.speed > 0.5, "%s: stick forward drives at %.2f m/s", what, bot.speed);
+    sticks(1500, 1200, 1000);
+    sim_run_ms(500);
+    EXPECT(bot.speed < -0.5, "%s: stick back drives at %.2f m/s", what, bot.speed);
+    sticks(1700, 1500, 1000);
+    sim_run_ms(500);
+    EXPECT(bot.turn_dps > 100, "%s: stick right turns at %.0f deg/s", what, bot.turn_dps);
+    sticks(1300, 1500, 1000);
+    sim_run_ms(500);
+    EXPECT(bot.turn_dps < -100, "%s: stick left turns at %.0f deg/s", what, bot.turn_dps);
+    sticks(1500, 1500, 1000);
+    sim_run_ms(500);
+}
+
+static void s_invert_flips(void) {
+    bot_boot(0);
+    expect_sticks_work("upright");
+    bot_roll(180, 900);
+    sim_run_ms(300);
+    expect_sticks_work("upside down");
+    bot_roll(180, 900);
+    sim_run_ms(300);
+    expect_sticks_work("upright again");
+    EXPECT(sim_log_count("robot upside down") == 1 && sim_log_count("robot upright") == 1,
+           "%d + %d side changes logged", sim_log_count("robot upside down"),
+           sim_log_count("robot upright"));
+}
+
+static void s_invert_at_power_up(void) {
+    bot_boot(180);
+    expect_sticks_work("powered up on its back");
+}
+
+static void s_invert_delay(void) {
+    bot_boot(0);
+    sticks(1500, 1800, 1000);
+    sim_run_ms(300);
+    bot_roll(180, 1800);
+    uint64_t landed = sim_now();
+    int ms = 0;
+    while (sim_bridge(0).rev == 0 && ms < 1000) {
+        sim_run_ms(1);
+        ms++;
+    }
+    printf("    throttle reversed %.0f ms after landing on its back\n", ms_of(sim_now() - landed));
+    EXPECT(ms <= AUTO_INVERT_MS + 5, "took %d ms", ms);
+}
+
+// Tipped onto its side, or thrown over and back within a moment: the direction must not change.
+static void s_invert_not_on_a_bump(void) {
+    bot_boot(0);
+    sticks(1500, 1800, 1000);
+    sim_run_ms(300);
+    bot_roll(95, 900);
+    sim_run_ms(1000);
+    BRIDGE(0, 579, 0, 421, 0, "on its side");
+    bot_roll(-95, 900);
+    sim_run_ms(300);
+    bot_roll(360, 1800);
+    sim_run_ms(300);
+    BRIDGE(0, 579, 0, 421, 0, "after a full roll");
+    EXPECT(sim_log_count("robot upside down") == 0, "changed direction on a bump");
+}
+
+static void s_invert_imu_lost(void) {
+    bot_boot(180);
+    sim_imu.fitted = false;
+    sim_run_ms(3000);
+    expect_sticks_work("on its back, IMU gone");
+    sim_imu.fitted = true;
+    sim_run_ms(3000);
+    expect_sticks_work("on its back, IMU back");
+    EXPECT(sim_log_find("no IMU", 0, NULL), "the lost IMU is not reported");
+}
+#endif
+
+// A board without a working IMU drives as before.
+static void s_no_imu(void) {
+    sim_imu.fitted = false;
+    gyro_switch = true;
+    boot_armed();
+    sticks(1500, 1800, 1000);
+    sim_run_ms(2000);
+    BRIDGE(0, 579, 0, 421, 0, "forward without an IMU");
+    BRIDGE(1, 579, 0, 421, 0, "forward without an IMU");
+    sticks(1800, 1500, 1000);
+    sim_run_ms(500);
+    BRIDGE(0, 579, 0, 421, 0, "right without an IMU");
+    BRIDGE(1, 0, 579, 421, 0, "right without an IMU");
+}
+
+#if HAVE_GYRO
+// Turn right and left so the firmware can compare the direction, then centre the sticks.
+static void gyro_boot(double roll) {
+    gyro_switch = true;
+    bot_boot(roll);
+    EXPECT(!sim_log_find("gyro steering ready", 0, NULL), "took over before any steering");
+    sticks(1800, 1500, 1000);
+    sim_run_ms(400);
+    sticks(1500, 1500, 1000);
+    sim_run_ms(1000);
+    EXPECT(sim_log_find("gyro steering ready", 0, NULL), "gyro steering is not ready");
+}
+
+static double drift(uint32_t ms) {
+    double from = bot.heading;
+    sticks(1500, 1800, 1000);
+    sim_run_ms(ms);
+    return bot.heading - from;
+}
+
+static void gyro_straight(double roll) {
+    bot.right_gain = 0.85;
+    gyro_boot(roll);
+    double with = drift(2000);
+    EXPECT(bot.speed > 0.5, "does not drive forward: %.2f m/s", bot.speed);
+    EXPECT(fabs(bot.turn_dps) < 10, "still turning at %.0f deg/s", bot.turn_dps);
+    double end = bot.heading;
+    sim_run_ms(2000);
+    EXPECT(fabs(bot.heading - end) < 1.0, "heading creeps by %.1f deg in 2 s", bot.heading - end);
+    printf("    right motor 15 %% weaker: %.1f deg off after 2 s with the gyro", with);
+    EXPECT(fabs(with) < 6, "%.1f deg off course", with);
+#if GYRO_STEER == 1
+    sticks(1500, 1500, 1000);
+    gyro_switch = false;
+    sim_run_ms(500);
+    double without = drift(2000);
+    printf(", %.0f deg without", without);
+    EXPECT(fabs(without) > 45, "only %.0f deg without the gyro: the test proves nothing", without);
+#endif
+    printf("\n");
+}
+static void s_gyro_straight(void) { gyro_straight(0); }
+static void s_gyro_straight_inverted(void) { gyro_straight(180); }
+
+static void gyro_rate(double roll) {
+    gyro_boot(roll);
+    for (int us = 1200; us <= 1800; us += 100) {
+        if (us == 1500) {
+            continue;
+        }
+        sticks((uint16_t)us, 1500, 1000);
+        sim_run_ms(600);
+        double want = (abs(us - 1500) - RC_DEADBAND_US) / (500.0 - RC_DEADBAND_US) * GYRO_MAX_DPS;
+        want = us < 1500 ? -want : want;
+        EXPECT(fabs(bot.turn_dps - want) < 25, "stick %d: %.0f deg/s, expected %.0f", us,
+               bot.turn_dps, want);
+    }
+    bot.top_dps = 0;
+    sticks(2000, 1500, 1000);
+    sim_run_ms(1000);
+    EXPECT(bot.top_dps < GYRO_MAX_DPS * 1.25, "full stick overshoots to %.0f deg/s", bot.top_dps);
+}
+static void s_gyro_turn_rate(void) { gyro_rate(0); }
+static void s_gyro_turn_rate_inverted(void) { gyro_rate(180); }
+
+// 1000 deg/s for 60 ms while driving straight. Returns how far the hit alone turned the robot.
+static double hit(double *after_1s) {
+    drift(1000);
+    double before = bot.heading;
+    bot.push_dps = 1000;
+    sim_run_ms(60);
+    bot.push_dps = 0;
+    double knocked = bot.heading - before;
+    sim_run_ms(1000);
+    *after_1s = bot.heading - before;
+    return knocked;
+}
+
+static void s_gyro_hit(void) {
+    double after;
+    gyro_boot(0);
+    double knocked = hit(&after);
+    printf("    knocked %.0f deg off, %.1f deg one second later", knocked, after);
+    EXPECT(knocked > 15, "the hit turned the robot only %.0f deg", knocked);
+    EXPECT(fabs(after) < 0.5 * knocked && fabs(bot.turn_dps) < 10, "%.0f deg off, turning at %.0f deg/s",
+           after, bot.turn_dps);
+#if GYRO_STEER == 1
+    gyro_switch = false;
+    sticks(1500, 1500, 1000);
+    sim_run_ms(500);
+    knocked = hit(&after);
+    printf("; without the gyro %.0f and %.1f deg", knocked, after);
+    EXPECT(after > 0.9 * knocked, "came back without the gyro: the test proves nothing");
+#endif
+    printf("\n");
+}
+
+// Sticks centred: nothing may move, however the robot is pushed or carried.
+static void s_gyro_never_moves_alone(void) {
+    gyro_boot(0);
+    uint64_t t = sim_now();
+    bot.push_dps = 400;
+    sim_run_ms(500);
+    bot.push_dps = -400;
+    sim_run_ms(500);
+    bot.push_dps = 0;
+    bot_roll(180, 600);
+    sim_run_ms(1000);
+    EXPECT(!driven_between(t, sim_now()), "a motor moved with centred sticks");
+}
+
+static void s_gyro_wrong_wiring(void) {
+    bot.swapped = true;
+    gyro_switch = true;
+    bot_boot(0);
+    sticks(1800, 1500, 1000);
+    sim_run_ms(1500);
+    EXPECT(sim_log_find("gyro steering WRONG WAY", 0, NULL), "swapped motors not reported");
+    EXPECT(!sim_log_find("gyro steering ready", 0, NULL), "took over with swapped motors");
+    BRIDGE(0, 579, 0, 421, 0, "swapped motors: plain steering");
+    BRIDGE(1, 0, 579, 421, 0, "swapped motors: plain steering");
+    bot.top_dps = 0;
+    sticks(1500, 1800, 1000);
+    sim_run_ms(200);
+    bot.push_dps = 200;
+    sim_run_ms(1000);
+    BRIDGE(0, 579, 0, 421, 0, "swapped motors: straight, pushed");
+    BRIDGE(1, 579, 0, 421, 0, "swapped motors: straight, pushed");
+}
+
+// Thrown over faster than the gyro can measure: the attitude is wrong at first. The robot must not
+// spin up, and must drive straight again once gravity has corrected it.
+static void flip_too_fast(double degrees) {
+    bot.right_gain = 0.9;
+    gyro_boot(0);
+    drift(500);
+    bot_roll(degrees, 4000);
+    bot.roll = round(bot.roll / 180.0) * 180.0;     // falls onto one of its flat sides
+    double landed = bot.heading;
+    bot.top_dps = 0;
+    sim_run_ms(2500);
+    printf("    fastest turn after landing: %.0f deg/s, %.0f deg in all\n", bot.top_dps,
+           bot.heading - landed);
+    EXPECT(bot.top_dps < 500, "spun up to %.0f deg/s", bot.top_dps);
+    EXPECT(fabs(bot.heading - landed) < 180, "turned %.0f deg", bot.heading - landed);
+    EXPECT(bot.speed > 0.4, "stick forward drives at %.2f m/s", bot.speed);
+    // Steer once: this confirms the direction again if the check had handed back.
+    sticks(1800, 1800, 1000);
+    sim_run_ms(400);
+    sticks(1500, 1800, 1000);
+    sim_run_ms(1000);
+    EXPECT(bot.speed > 0.4 && fabs(bot.turn_dps) < 10, "%.2f m/s, %.0f deg/s after steering",
+           bot.speed, bot.turn_dps);
+}
+static void s_gyro_fast_flip_180(void) { flip_too_fast(180); }
+static void s_gyro_fast_flip_270(void) { flip_too_fast(270.1); }
+static void s_gyro_fast_flip_360(void) { flip_too_fast(360); }
+static void s_gyro_fast_flip_540(void) { flip_too_fast(540); }
+static void s_gyro_fast_flip_900(void) { flip_too_fast(900); }
+
+static void gyro_imu_lost(bool *fault, bool value) {
+    bot.right_gain = 0.85;
+    gyro_boot(0);
+    drift(1000);
+    EXPECT(sim_bridge(0).fwd + 50 < sim_bridge(1).fwd, "no correction for the weaker motor");
+    *fault = value;
+    // 20 ms: the data is stale. 3 s: the firmware tries to start the IMU again while driving.
+    for (int ms = 20; ms <= 3020; ms += 100) {
+        sim_run_ms(ms == 20 ? 20 : 100);
+        BRIDGE(0, 579, 0, 421, 0, "IMU gone: plain steering");
+        BRIDGE(1, 579, 0, 421, 0, "IMU gone: plain steering");
+    }
+    EXPECT(sim_watchdog_fired_at() == 0, "watchdog reset without the IMU");
+    *fault = !value;
+    sim_run_ms(3000);
+    EXPECT(sim_bridge(0).fwd + 50 < sim_bridge(1).fwd && fabs(bot.turn_dps) < 10,
+           "gyro steering did not come back: %.0f deg/s", bot.turn_dps);
+}
+static void s_gyro_imu_lost(void) { gyro_imu_lost(&sim_imu.fitted, false); }
+static void s_gyro_imu_dead_miso(void) { gyro_imu_lost(&sim_imu.dead_miso, true); }
+
+static void s_gyro_link_loss(void) {
+    bot.right_gain = 0.85;
+    gyro_boot(0);
+    drift(1000);
+    rx_power(false);
+    sim_run_ms(RC_TIMEOUT_MS + 25);
+    BRIDGE(0, 0, 0, 1000, 0, "failsafe with the gyro on");
+    BRIDGE(1, 0, 0, 1000, 0, "failsafe with the gyro on");
+    bot.push_dps = 500;
+    uint64_t t = sim_now();
+    sim_run_ms(500);
+    EXPECT(!driven_between(t, sim_now()), "the gyro drove a motor in failsafe");
+}
+#endif
+
 // --- arm switch (built with RC_CH_ARM set) ----------------------------------------------------------
 #if RC_CH_ARM >= 0
 static void s_arm_switch(void) {
@@ -2176,6 +2566,31 @@ static const scenario_t scenarios[] = {
 #endif
     S(s_stalled_motor),
     S(s_receiver_hold_without_flag),
+    S(s_no_imu),
+#if AUTO_INVERT
+    S(s_invert_flips),
+    S(s_invert_at_power_up),
+    S(s_invert_delay),
+    S(s_invert_not_on_a_bump),
+    S(s_invert_imu_lost),
+#endif
+#if HAVE_GYRO
+    S(s_gyro_straight),
+    S(s_gyro_straight_inverted),
+    S(s_gyro_turn_rate),
+    S(s_gyro_turn_rate_inverted),
+    S(s_gyro_hit),
+    S(s_gyro_never_moves_alone),
+    S(s_gyro_wrong_wiring),
+    S(s_gyro_fast_flip_180),
+    S(s_gyro_fast_flip_270),
+    S(s_gyro_fast_flip_360),
+    S(s_gyro_fast_flip_540),
+    S(s_gyro_fast_flip_900),
+    S(s_gyro_imu_lost),
+    S(s_gyro_imu_dead_miso),
+    S(s_gyro_link_loss),
+#endif
 #if HYPERION_MODE == HYPERION_MODE_FAILSAFE
     S(s_watchdog),
 #endif

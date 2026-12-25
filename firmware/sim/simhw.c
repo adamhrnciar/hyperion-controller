@@ -740,6 +740,9 @@ static uint8_t imu_xfer(uint8_t tx) {
     uint8_t v = 0;
     if (imu.rd) {
         v = imu_rd(imu.addr);
+        if (sim_imu.dead_miso) {
+            v = 0;
+        }
     } else {
         imu_wr(imu.addr, tx);
     }
@@ -1386,6 +1389,7 @@ uint64_t time_us_64(void) {
 
 absolute_time_t get_absolute_time(void) { return time_us_64(); }
 void sleep_ms(uint32_t ms) { advance(now_tk + MS(ms)); }
+void sleep_us(uint64_t us) { advance(now_tk + US(us)); }
 void tight_loop_contents(void) { advance(now_tk + quantum_tk); }
 
 // --- running the firmware ------------------------------------------------------------------------
