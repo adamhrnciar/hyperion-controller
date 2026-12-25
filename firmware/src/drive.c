@@ -20,6 +20,13 @@
 #define LOOP_PERIOD_US  1000
 #define TELEMETRY_MS    500
 #define STATUS_LINE_MAX 160
+// A single low frame is held for up to RC_TIMEOUT_MS and must not unlock the weapon.
+#define WEAPON_LOW_MS   (RC_TIMEOUT_MS + 40)
+
+_Static_assert(RC_CH_STEER >= 0 && RC_CH_STEER < RC_MAX_CHANNELS, "RC_CH_STEER out of range");
+_Static_assert(RC_CH_THROTTLE >= 0 && RC_CH_THROTTLE < RC_MAX_CHANNELS, "RC_CH_THROTTLE out of range");
+_Static_assert(RC_CH_WEAPON >= 0 && RC_CH_WEAPON < RC_MAX_CHANNELS, "RC_CH_WEAPON out of range");
+_Static_assert(SERVO_FAILSAFE_US <= RC_WEAPON_ARM_MAX_US, "SERVO_FAILSAFE_US would run the weapon while disarmed");
 
 // PWM input carries only CH1/CH2; the other channels are filler, never sent to the weapon.
 static bool weapon_present(const rc_frame_t *f) {
@@ -28,6 +35,14 @@ static bool weapon_present(const rc_frame_t *f) {
 
 static bool weapon_low(const rc_frame_t *f) {
     return !weapon_present(f) || f->us[RC_CH_WEAPON] <= RC_WEAPON_ARM_MAX_US;
+}
+
+// A stick anywhere in the "low" range means off: a one-way ESC may already start at 1100 us.
+// A limit near 1500 us means a reversible ESC, where 1000 us is full reverse: pass that through.
+static uint16_t weapon_us(const rc_frame_t *f) {
+    uint16_t us = f->us[RC_CH_WEAPON];
+    bool one_way_esc = RC_WEAPON_ARM_MAX_US < 1300;
+    return one_way_esc && weapon_low(f) && us > 1000 ? 1000 : us;
 }
 
 // Running from USB with the battery removed (see DRIVE_USB_MIN_VBAT_MV).
@@ -85,6 +100,7 @@ void drive_run(bool verbose) {
     bool link_was_ok = false;
     bool no_battery_was = false;
     bool low_battery_was = false;
+    uint32_t weapon_up_ms = 0;      // last time the weapon stick was not low
     bool weapon_unlocked = false;   // weapon stick seen low since the last (re-)arming
 
     rc_input_init();
@@ -101,7 +117,11 @@ void drive_run(bool verbose) {
         bool arm_off_seen = rc_input_take_arm_off();
         bool have = rc_input_latest(&f, &age_ms);
         bool link_ok = have && !f.failsafe && age_ms <= RC_TIMEOUT_MS;
-        if (link_ok && !(RC_LOST_HOLD_MS > 0 && f.frame_lost)) {
+        bool fresh = link_ok && !(RC_LOST_HOLD_MS > 0 && f.frame_lost);
+        if (!link_ok || !weapon_low(&f)) {
+            weapon_up_ms = now;
+        }
+        if (fresh) {
             last_good_frame_ms = now - age_ms;
         }
 
@@ -117,22 +137,11 @@ void drive_run(bool verbose) {
             .sticks_neutral = thr == 0 && steer == 0 && weapon_low(&f),
             .arm_switch = link_ok && rc_arm_switch_on(&f),
             .disarm = no_battery || low_battery || arm_off_seen,
+            .held = !fresh,
             .link_age_ms = now - last_good_frame_ms,
         };
         arming_update(&arm, &in, now);
         motor_arm(arming_motors_enabled(&arm));
-
-        // Printed after the motors are off: a stalled USB terminal can block for a few ms.
-        if (no_battery != no_battery_was) {
-            printf("%10lu ms  battery %s\n", (unsigned long)now,
-                   no_battery ? "missing (USB power only), motors off" : "back, centre the sticks to arm");
-            no_battery_was = no_battery;
-        }
-        if (low_battery != low_battery_was) {
-            printf("%10lu ms  battery %s\n", (unsigned long)now,
-                   low_battery ? "low, motors off" : "above the limit, centre the sticks to arm");
-            low_battery_was = low_battery;
-        }
 
         if (arming_motors_enabled(&arm)) {
             int16_t left, right;
@@ -143,8 +152,8 @@ void drive_run(bool verbose) {
             motor_set(right_m, stall_guard(right_m, right, now));
             // After a short dropout the robot drives on at once, but the weapon must not
             // spin up by itself.
-            weapon_unlocked = weapon_unlocked || weapon_low(&f);
-            servo_out_set_us(0, weapon_unlocked && weapon_present(&f) ? f.us[RC_CH_WEAPON]
+            weapon_unlocked = weapon_unlocked || (fresh && now - weapon_up_ms >= WEAPON_LOW_MS);
+            servo_out_set_us(0, weapon_unlocked && weapon_present(&f) ? weapon_us(&f)
                                                                       : SERVO_FAILSAFE_US);
         } else {
             weapon_unlocked = false;
@@ -154,6 +163,18 @@ void drive_run(bool verbose) {
         }
 
         led_show_arm_state(arm.state, now);
+
+        // Log only after the outputs are set: a slow terminal blocks printf for some ms.
+        if (no_battery != no_battery_was) {
+            printf("%10lu ms  battery %s\n", (unsigned long)now,
+                   no_battery ? "missing (USB power only), motors off" : "back, centre the sticks to arm");
+            no_battery_was = no_battery;
+        }
+        if (low_battery != low_battery_was) {
+            printf("%10lu ms  battery %s\n", (unsigned long)now,
+                   low_battery ? "low, motors off" : "above the limit, centre the sticks to arm");
+            low_battery_was = low_battery;
+        }
 
         if (verbose && arm.state != prev) {
             // Time from the last good frame to this transition = failsafe reaction time.

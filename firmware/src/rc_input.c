@@ -66,7 +66,9 @@ void rc_input_update(const rc_frame_t *f, uint64_t received_us) {
     latest_us = received_us;
     have_frame = true;
     fresh = true;
-    if (!f->frame_lost) {
+    if (f->failsafe) {
+        have_fresh = false;
+    } else if (!f->frame_lost) {
         fresh_us = latest_us;
         have_fresh = true;
     }

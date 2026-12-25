@@ -6,7 +6,8 @@ failed check, find the cause, and only then continue. Record every result in the
 
 Firmware for each step is one of the `hyperion_<mode>.uf2` files built from `firmware/`
 (see [README.md](README.md)). All test modes log over USB CDC; open the port with
-`picocom /dev/ttyACM0` (or any terminal; the baud rate is ignored).
+`picocom /dev/ttyACM0` (the baud rate is ignored). Do not use `cat /dev/ttyACM0`: Linux can echo the
+printed text back to the board as key presses, and in `hyperion_motor` those start motors.
 
 ## Reference values
 
@@ -152,6 +153,8 @@ short ground spring on the probe).
 
 ## 6. LED and GPIO blink (`hyperion_blink`)
 
+Disconnect everything from PWM1 to PWM4 first, above all the weapon ESC: this mode toggles those pads.
+
 | # | Check | Pass |
 |---|---|---|
 | 6.1 | Green LED D5 | Blinks at 1 Hz. |
@@ -208,7 +211,8 @@ PIO at 100000 baud 8E2.
 | 9.1.4 | Transmitter off | Either `fs 1` (receiver failsafe flag) or frames stop and the line shows LOST. Note which one and the delay. |
 
 Set the receiver's failsafe to "No pulses" where possible. With "Hold" or "Custom" the receiver
-keeps sending frames, and the firmware relies on the SBUS failsafe flag.
+keeps sending frames, and the firmware relies on the SBUS failsafe flag. If the line stays OK with
+`fs 0` after the transmitter is off, do not use this receiver with a weapon.
 
 ### 9.2 CRSF
 
@@ -291,7 +295,7 @@ limit 1 A, receiver bound and set to "No pulses" failsafe if it supports it.
 | 11.10 | Remove and re-apply power while the transmitter is on and the stick is held | No twitch on the motor outputs during the power ramp (scope). |
 | 11.11 | Only if an arm switch is configured (`RC_CH_ARM`; iBUS builds use CH5 by default): switch it off while driving | Motors stop at once; re-arming needs neutral sticks. |
 | 11.12 | Direction (see "Driving conventions" in README.md) | Right stick up: both sides drive the robot forward. Right stick right: left side forward, right side backward. Left stick (CH3) up: PWM1 pulse width rises from about 1000 to 2000 µs. Fix a wrong side by swapping its motor wires or with `MOTOR_x_REVERSED`. |
-| 11.13 | Driving at about 30 %, pull the receiver signal wire and plug it back in within about 0.5 s, stick held | Motors brake during the dropout, then drive again at once without centring the stick; log shows NO_LINK → ARMED. With the weapon stick up during the dropout, PWM1 (scope) stays without pulses until that stick has been low once. Repeat with the wire out for 2 s: needs neutral sticks before it drives again. |
+| 11.13 | Driving at about 30 %, pull the receiver signal wire and plug it back in within about 0.5 s, stick held | Motors brake during the dropout, then drive again at once without centring the stick; log shows NO_LINK → ARMED. With the weapon stick up during the dropout, PWM1 (scope) stays without pulses until that stick has been low for about 0.1 s. Repeat with the wire out for 2 s: needs neutral sticks before it drives again. |
 | 11.14 | Battery and USB connected, driving at about 30 %: disconnect the battery, wait 2 s, reconnect with the stick held | Motors stop when the battery goes. They stay off after it is back until the sticks are centred. |
 | 11.15 | PWM receiver: pull the CH2 wire about 20 times at standstill, sticks centred, and watch the wheels | No jump. A cut of less than 150 µs can still give a short twitch. |
 | 11.16 | SWD probe attached, driving at about 30 %: halt the CPU | The board resets within 250 ms and the motors coast. |

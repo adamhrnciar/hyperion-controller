@@ -26,6 +26,12 @@ static int read_key(void) {
     return c == PICO_ERROR_TIMEOUT ? -1 : c;
 }
 
+// Keys sent just before the terminal closed stay in the USB buffer: drop them on reconnect.
+static void drop_keys(void) {
+    while (read_key() >= 0) {
+    }
+}
+
 // Wait for one key, keeping the watchdog fed. Returns -1 if the USB terminal goes away.
 static int wait_key(void) {
     while (stdio_usb_connected()) {
@@ -238,12 +244,18 @@ void mode_motor(void) {
     int dir = 0;
     uint32_t run_until = 0;
     uint32_t last_print = 0;
+    bool usb_was_up = false;
 
     motor_help();
     motor_arm(true);
     while (true) {
         watchdog_update();
         uint32_t t = now_ms();
+        bool usb_up = stdio_usb_connected();
+        if (usb_up && !usb_was_up) {
+            drop_keys();
+        }
+        usb_was_up = usb_up;
         int c = read_key();
         switch (c) {
         case 'a': case 'b':
@@ -468,6 +480,7 @@ void mode_thermal(void) {
             watchdog_update();
             sleep_ms(1);
         }
+        drop_keys();
         printf("\nthermal test: 100 %% forward into a LOCKED rotor, max %d s or %d TSD events.\n"
                "Clamp the motor shaft. Thermocouple or IR camera on U2/U3. Space aborts.\n"
                "Select: a = motor A, b = motor B, 2 = both. ", THERMAL_TEST_MAX_S,

@@ -56,7 +56,9 @@ arm_state_t arming_update(arming_t *a, const arming_input_t *in, uint32_t now_ms
         a->neutral_timing = true;
         a->neutral_since_ms = now_ms;
     }
-    a->state = (uint32_t)(now_ms - a->neutral_since_ms) >= a->hold_ms ? ARM_ARMED : ARM_WAIT_NEUTRAL;
+    // Repeated frames do not restart the timer (weak link), but only a new one may arm.
+    bool held_long_enough = (uint32_t)(now_ms - a->neutral_since_ms) >= a->hold_ms;
+    a->state = held_long_enough && !in->held ? ARM_ARMED : ARM_WAIT_NEUTRAL;
     return a->state;
 }
 

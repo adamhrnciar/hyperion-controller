@@ -38,7 +38,8 @@ static bool pulse_confirmed(int ch, uint16_t w, uint64_t now64) {
         return true;
     }
     int8_t dir = delta < 0 ? -1 : 1;
-    bool second = jump_dir[ch] == dir && now64 - jump_us[ch] <= RC_TIMEOUT_MS * 1000u;
+    bool second = jump_dir[ch] == dir && now64 - jump_us[ch] > PWM_MAX_US &&
+                  now64 - jump_us[ch] <= RC_TIMEOUT_MS * 1000u;
     jump_dir[ch] = second ? 0 : dir;
     jump_us[ch] = now64;
     return second;

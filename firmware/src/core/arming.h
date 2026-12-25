@@ -9,8 +9,9 @@
 //     motors brake meanwhile)
 //   - `disarm` (battery missing, switch seen off between two updates) acts like the arm switch: motors off, no resume
 //   - every other way out of NO_LINK or SWITCH_OFF goes through ARM_WAIT_NEUTRAL: sticks
-//     must be neutral for hold_ms before ARM_ARMED. Power-up, a transmitter switched off
-//     and on again, or a long dropout with the stick held does not make the robot jump.
+//     must be neutral for hold_ms, and still be neutral in a new frame, before ARM_ARMED.
+//     Power-up, a transmitter switched off and on again, or a long dropout with the stick
+//     held does not make the robot jump.
 
 #pragma once
 
@@ -29,6 +30,7 @@ typedef struct {
     bool sticks_neutral;    // drive sticks inside the deadband
     bool arm_switch;        // arm switch on (true when no switch is configured)
     bool disarm;            // stop, and need neutral sticks again even after a short dropout
+    bool held;              // stick values repeat an older frame: never the last step to ARMED
     uint32_t link_age_ms;   // age of the last good frame, read when the link is lost
 } arming_input_t;
 

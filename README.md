@@ -110,7 +110,7 @@ Flash a `.uf2` over USB with the BOOT pad shorted at power-up (UF2 bootloader), 
 ## Testing without hardware
 
 ```sh
-make -C firmware/test     # host unit tests: SBUS/CRSF/iBUS parsers, arming/failsafe, mixer, attitude (168 checks)
+make -C firmware/test     # host unit tests: SBUS/CRSF/iBUS parsers, arming/failsafe, mixer, attitude (173 checks)
 make -C firmware/sim      # unchanged firmware on a model of the board (needs pioasm from the build)
 build/failsafe_sbus -v dropout   # run one scenario with the firmware console (inside firmware/sim)
 ```

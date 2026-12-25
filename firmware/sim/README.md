@@ -45,8 +45,10 @@ Each scenario runs in its own process. `make` builds one binary per mode and pro
 | `drive_sbus`, `drive_ibus` | `drive` mode | the same without the watchdog key |
 | `cutoff_sbus` | `drive` with `DRIVE_LOW_VBAT_MV=6400` and `DRIVE_STALL_MA=1200` | plus the optional low-battery and stall cut-offs |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
+| `reversible_esc` | `failsafe` with `RC_WEAPON_ARM_MAX_US=1550` | the same as `failsafe_sbus` with the weapon stop at centre |
 | `armswitch_crsf` | the same over CRSF | plus a switch-off during a stalled USB print |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |
+| `thermal_short` | `thermal` with a 3 s limit | the time limit; without the long stall scenario |
 | `demo` | `demo` mode | telemetry, attitude, motor commands and notes, stall, low battery, USB power without a battery, closed USB port, missing IMU, stalled USB terminal |
 
 Measured on the model with the default configuration: the bridges brake 61.0 to 61.8 ms after the
@@ -65,8 +67,9 @@ Execution time is not modelled, so expect somewhat more on a board.
   there passes here and fails on hardware. BRINGUP.md stays the real test.
 - Not modelled: analog behaviour (ringing, brown-out, motor current, current chopping), USB
   beyond the cable, the open terminal and the console send buffer, flash, clock start-up, the
-  second core, interrupt latency and execution time (handlers take no time). A PWM compare write
-  takes 0.2 µs, an assumed value.
+  second core, interrupt latency and execution time (handlers take no time, so a missing interrupt
+  lock is not found). After a watchdog reset the model stops; it does not boot the firmware again.
+  A PWM compare write takes 0.2 µs, an assumed value.
 - `s_receiver_hold_without_flag` documents a case the firmware cannot detect: a receiver that
   keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses", and
   with iBUS set the failsafe value of the arm channel to off.
@@ -81,4 +84,6 @@ SBUS pad, changes nothing the firmware can see: with no receiver the PIO program
 either way.
 
 Those mutation runs are historical evidence; their scripts and result logs are not included.
+The 2026-12-24 review of pull request 2 ran 39 broken copies: 27 were caught, 1 changed nothing, and
+11 pointed to missing scenarios. Most of those scenarios were added.
 The 2026-11-13 review reran the 77 scenarios and the receiver-age regressions, not all 34 mutants.
