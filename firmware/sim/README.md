@@ -1,8 +1,8 @@
 # Firmware simulator
 
-Runs the firmware from `../src`, unchanged, on a model of the Hyperion v1.2 board. It exists
-because no board has been powered yet: it checks the parts that the host unit tests in `../test`
-cannot reach (interrupts, timing, pin setup, the test modes) before hardware arrives.
+Runs the firmware from `../src`, unchanged, on a model of the Hyperion v1.2 board. It checks
+the parts that the host unit tests in `../test` cannot reach (interrupts, timing, pin setup, the test
+modes) without a board.
 
 ```
 make -C firmware/sim                        # all variants, about 1 minute
@@ -28,20 +28,21 @@ virtual time, counted in 150 MHz system-clock ticks:
 | USB console | Send buffer that the host empties at 64 bytes per 1 ms, or not at all; a write without room waits up to 5 ms, as in the SDK. |
 | Watchdog | Resets when not fed in time; all pads return to inputs. |
 | ADC | VBAT divider, IPROPI (1500 µA/A into 1.5 kΩ), temperature sensor. |
-| IMU | LSM6DSV32X registers used by the driver: WHO_AM_I, software reset, IF_INC, ODR, full scales, data-ready on INT1, output data in the configured scale. |
+| IMU | LSM6DSV32X, or a ±16 g LSM6DSV16X/LSM6DSV: registers used by the driver: WHO_AM_I, software reset, IF_INC, ODR, full scales, data-ready on INT1, output data in the configured scale. |
 | DRV8231A | From the two input pads: share of each PWM period spent driving forward, reverse, braking and coasting. A floating input reads low (100 kΩ pull-down). |
 
 Receiver models in `scenarios.c` produce the signals: SBUS as a waveform on the RC_RX pad
-(100000 baud, 8E2, inverted), CRSF as bytes at 420000 baud with link statistics, PWM as servo
-pulses on both pads. Each can lose the link in three ways: output stops, output continues with a
-failsafe indication, output holds the last values with no indication.
+(100000 baud, 8E2, inverted), CRSF as bytes at 420000 baud with link statistics, iBUS as
+bytes at 115200 baud, PWM as servo pulses on both pads. Each can lose the link in three ways: output
+stops, output continues with a failsafe indication (for iBUS: the arm channel goes to its failsafe
+value), output holds the last values with no indication.
 
 Each scenario runs in its own process. `make` builds one binary per mode and protocol:
 
 | Binary | Firmware | Scenarios |
 |---|---|---|
-| `failsafe_sbus`, `failsafe_crsf`, `failsafe_pwm` | `failsafe` mode | BRINGUP.md step 11: power-up without transmitter, arming, stick held, directions and mixing, weapon output, transmitter off, failsafe flag, wire pulled (0.5 s and 2 s), watchdog, timer wrap, protocol-specific cases |
-| `drive_sbus` | `drive` mode | the same without the watchdog key |
+| `failsafe_sbus`, `failsafe_crsf`, `failsafe_ibus`, `failsafe_pwm` | `failsafe` mode | BRINGUP.md step 11: power-up without transmitter, arming, stick held, directions and mixing, weapon output, transmitter off, failsafe flag, wire pulled (0.5 s and 2 s), watchdog, timer wrap, protocol-specific cases |
+| `drive_sbus`, `drive_ibus` | `drive` mode | the same without the watchdog key |
 | `armswitch_sbus` | `failsafe` with `RC_CH_ARM=4` | plus the arm switch |
 | `armswitch_crsf` | the same over CRSF | plus a switch-off during a stalled USB print |
 | `rc_*`, `blink`, `adc`, `imu`, `motor`, `thermal` | test modes | steps 6 to 10 and 12: console output and pad behaviour |
@@ -66,7 +67,8 @@ Execution time is not modelled, so expect somewhat more on a board.
   second core, interrupt latency and execution time (handlers take no time). A PWM compare write
   takes 0.2 µs, an assumed value.
 - `s_receiver_hold_without_flag` documents a case the firmware cannot detect: a receiver that
-  keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses".
+  keeps sending the last stick positions with no failsafe flag. Set the receiver to "No pulses", and
+  with iBUS set the failsafe value of the arm channel to off.
 
 ## Checking the simulator itself
 

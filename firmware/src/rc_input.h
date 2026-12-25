@@ -45,4 +45,5 @@ void rc_input_count_errors(uint32_t errors_total);
 void sbus_rx_init(void);
 void crsf_rx_init(void);
 void crsf_send_battery(uint32_t vbat_mv, uint32_t motor_ma);
+void ibus_rx_init(void);
 void rc_pwm_init(void);

@@ -3,15 +3,18 @@
 Firmware skeleton and bring-up test modes for the Hyperion v1.2 board (RP2354A, 2× DRV8231A,
 LSM6DSV32X). The bring-up procedure is in [BRINGUP.md](BRINGUP.md).
 
-**Status: builds, not yet run on hardware.** No v1.2 board has been powered yet. What has been checked:
+**Status: bring-up in progress.** The `blink`, `adc`, `imu` and `motor` modes have run on board 1
+([results](BRINGUP.md#results-board-1-2026-12-21)), with firmware `4fa5f62`. Receiver input, `drive`,
+`failsafe`, `thermal` and `demo` have not run on hardware, and neither has any change made since that
+commit. What has been checked without a board:
 
 - All 9 modes build without warnings with Pico SDK 2.3.1 and Arm GNU Toolchain 15.2.rel1, for
-  SBUS, CRSF and PWM receiver input. Each image is about 30 to 40 KB of the 2 MB flash.
-- `test/`: host unit tests for the portable code (SBUS and CRSF parsers, arming/failsafe state
-  machine, tank mixer, attitude filter, IMU range detection). 138 checks pass, built with
+  SBUS, CRSF, iBUS and PWM receiver input. Each image is about 30 to 40 KB of the 2 MB flash.
+- `test/`: host unit tests for the portable code (SBUS, CRSF and iBUS parsers, arming/failsafe state
+  machine, tank mixer, attitude filter, IMU range detection). 168 checks pass, built with
   `-Wall -Wextra -Werror -Wconversion`. The Makefile also turns on AddressSanitizer and UBSan.
 - `sim/`: the unchanged firmware runs on a model of the board (PIO, PWM, UART, GPIO, watchdog,
-  ADC, IMU) with simulated SBUS, CRSF and PWM receivers. 166 scenario runs follow BRINGUP.md: arming,
+  ADC, IMU) with simulated SBUS, CRSF, iBUS and PWM receivers. 223 scenario runs follow BRINGUP.md: arming,
   directions, failsafe timing, wire pulled, watchdog, timer wrap, every test mode. The SBUS PIO
   program decodes correctly at 0, ±1.5 and ±3 % baud error. See [sim/README.md](sim/README.md)
   for what the model covers and what it cannot prove.
@@ -81,12 +84,13 @@ make -C firmware/sim
 | CMake option | Default | Meaning |
 |---|---|---|
 | `HYPERION_MODES` | all | Modes to build, e.g. `-DHYPERION_MODES="blink;motor"` |
-| `HYPERION_RC_PROTOCOL` | `SBUS` | `SBUS`, `CRSF` or `PWM` |
+| `HYPERION_RC_PROTOCOL` | `SBUS` | `SBUS`, `CRSF`, `IBUS` or `PWM` |
 | `HYPERION_EXTRA_DEFINES` | empty | Overrides for [`src/config.h`](src/config.h), e.g. `-DHYPERION_EXTRA_DEFINES="RC_CH_ARM=4;MOTOR_TEST_MAX_PERMILLE=300"` |
 | `PICO_PLATFORM` | `rp2350` (from the board header) | `rp2350-riscv` to build for the Hazard3 cores |
 
 Main `config.h` settings: `RC_TIMEOUT_MS` (60), channel map (`RC_CH_STEER` = CH1, `RC_CH_THROTTLE`
-= CH2, `RC_CH_WEAPON` = CH3, `RC_CH_ARM` = none), `RC_DEADBAND_US` (25), `ARM_NEUTRAL_HOLD_MS`
+= CH2, `RC_CH_WEAPON` = CH3, `RC_CH_ARM` = none, CH5 with iBUS), `RC_DEADBAND_US` (25),
+`ARM_NEUTRAL_HOLD_MS`
 (500), `ARM_RESUME_MS` (1000), `RC_WEAPON_ARM_MAX_US` (1100), `MOTOR_PWM_HZ` (20 kHz),
 `MOTOR_SLOW_DECAY` (1), `MOTOR_NEUTRAL_BRAKE` (0), `MOTOR_DISARMED_BRAKE` (1), `MOTOR_A_REVERSED` /
 `MOTOR_B_REVERSED`, `MOTOR_LEFT` (motor A), `SERVO_FAILSAFE_US` (0 = no pulses), `WATCHDOG_MS`
@@ -96,11 +100,11 @@ Main `config.h` settings: `RC_TIMEOUT_MS` (60), channel map (`RC_CH_STEER` = CH1
 
 | Mode | File | What it does |
 |---|---|---|
-| `drive` | `hyperion_drive.uf2` | Normal firmware: receiver → arming/failsafe → tank mix → motors; RC_CH_WEAPON to PWM1 (SBUS/CRSF only; with PWM input PWM1 stays off). Status line once per second, left out when the USB terminal does not keep up. With CRSF: battery voltage and motor current to the transmitter twice per second. |
+| `drive` | `hyperion_drive.uf2` | Normal firmware: receiver → arming/failsafe → tank mix → motors; RC_CH_WEAPON to PWM1 (SBUS/CRSF/iBUS only; with PWM input PWM1 stays off). Status line once per second, left out when the USB terminal does not keep up. With CRSF: battery voltage and motor current to the transmitter twice per second. |
 | `blink` | `hyperion_blink.uf2` | Green LED at 1 Hz, PWM1–4 pads toggle at 1/2/4/8 Hz, heartbeat on USB. |
 | `adc` | `hyperion_adc.uf2` | VBAT, IPROPI A/B and MCU temperature, raw and converted. |
 | `rc` | `hyperion_rc.uf2` | Receiver decode: frame rate, errors, failsafe flags, CH1–8. Motors off. With CRSF it also sends battery telemetry. |
-| `imu` | `hyperion_imu.uf2` | WHO_AM_I, a note and corrected readings if gravity at rest shows an LSM6DSV16X instead of the LSM6DSV32X, gyro bias, accel/gyro/temperature at 10 Hz, sample rate. |
+| `imu` | `hyperion_imu.uf2` | IMU part detection (LSM6DSV32X, or LSM6DSV16X/LSM6DSV), 1 g check, gyro bias, accel/gyro/temperature at 10 Hz, sample rate. |
 | `motor` | `hyperion_motor.uf2` | Interactive single-channel test over USB: direction, duty, decay mode, brake, with current and VBAT readout. Each key press runs for 3 s; closing the USB console stops the motor. |
 | `failsafe` | `hyperion_failsafe.uf2` | `drive` with every arming transition logged (frame age, time since last good frame); `w` hangs the loop to test the watchdog. |
 | `thermal` | `hyperion_thermal.uf2` | 100 % stall on one or both channels; logs CSV and the time to DRV8231A thermal shutdown. Closing the USB console ends the run. |
@@ -142,7 +146,8 @@ console.
   After a longer outage (transmitter switched off and on), after power-up, or after the arm switch
   was off, the sticks must be neutral for 500 ms first, so the robot cannot jump.
 - Link loss: no valid frame for `RC_TIMEOUT_MS` (60 ms), the SBUS failsafe bit, CRSF link
-  quality 0, or (PWM input) CH1 or CH2 without a valid pulse for 60 ms. With ELRS at a 50 Hz
+  quality 0, an iBUS frame with a used channel outside 800 to 2200 µs, or (PWM input) CH1 or CH2
+  without a valid pulse for 60 ms. With ELRS at a 50 Hz
   packet rate raise the timeout to about 100 ms; at 150 Hz and above 60 ms has plenty of margin.
 - SBUS frames marked "frame lost" repeat old values. The robot keeps driving on them for at
   most `RC_LOST_HOLD_MS` (1 s) after the last frame with new data.
@@ -153,6 +158,13 @@ console.
   50 ms, the robot disarms and needs neutral sticks after the battery is back. USB alone feeds
   almost 5 V to VBAT, enough for the motor drivers. Without a USB host there is no low-voltage
   cut-off, and a power bank or charger is not detected.
+- **iBUS needs the transmitter's failsafe settings.** The protocol has no failsafe flag, and a
+  FlySky receiver keeps sending after it loses the transmitter. iBUS builds therefore use an arm
+  switch on CH5 by default. Its failsafe value must be "off" (-100 %): that stops drive and weapon
+  with the first frame that carries it, and needs neutral sticks before the robot arms again. Without
+  failsafe values the receiver repeats the last stick positions, which the firmware cannot detect.
+  Check it with BRINGUP.md step 9.4.4 before connecting motors or a weapon. `RC_CH_ARM=-1` removes
+  this protection; use it only with a receiver set to "No output".
 - Disarmed and failsafe action: both bridges brake (both low-side FETs on), which stops the robot
   fastest, and the PWM pads stop sending pulses so the weapon ESC turns off
   (`MOTOR_DISARMED_BRAKE = 1`, `SERVO_FAILSAFE_US = 0`). Between reset and the first pass of the
@@ -187,9 +199,10 @@ src/rc_input.c           Receiver backend selection and latest-frame store
 src/sbus_rx.pio          PIO UART receiver (8 data + parity bits), input inverted in the pad
 src/sbus_pio.c           SBUS backend: PIO RX FIFO drained in the PIO interrupt
 src/crsf_uart.c          CRSF backend on UART0 at 420 kbaud, battery telemetry on TX
+src/ibus_uart.c          iBUS backend on UART0 at 115200 baud
 src/rc_pwm.c             Servo-pulse backend (CH1 RC_RX, CH2 RC_TX) with GPIO edge interrupts
 src/led.h                Status LED patterns
-src/core/                Portable, host-tested: SBUS/CRSF parsers, arming, mixer, 11-bit unpacking,
+src/core/                Portable, host-tested: SBUS/CRSF/iBUS parsers, arming, mixer, 11-bit unpacking,
                          attitude filter, IMU range detection
 test/                    Host unit tests for src/core
 sim/                     Board model and scenarios that run the whole firmware on the host
@@ -207,12 +220,16 @@ sim/                     Board model and scenarios that run the whole firmware o
   the pin is handed to PIO. The pad has a pull-down so a missing receiver reads as an idle line.
 - RP2350 GPIOs are 5 V tolerant when IOVDD is present; the ADC pins (VBAT, IPROPI) are not, but
   they only see divided or IPROPI-limited voltages.
+- The LSM6DSV32X, LSM6DSV16X and LSM6DSV share footprint and WHO_AM_I (0x70). `imu_init()` tells
+  them apart by the reset value of CTRL8 (0x04 or 0x00) and picks the range and scale: ±32 g on the
+  LSM6DSV32X, ±16 g on the others. Any other value makes the init fail. CTRL8 bit 2 must keep its
+  reset value.
 - The red LED is a hard-wired power LED; only the green LED is under firmware control.
 
 ## Not done yet
 
 - IMU auto-invert and heading hold (the attitude filter runs only in the `demo` mode)
-- iBUS and PPM input
+- PPM input
 - Firmware current limiting and battery undervoltage cutoff using IPROPI and VBAT
 - VBAT and IPROPI calibration stored in flash
 

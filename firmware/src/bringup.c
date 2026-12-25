@@ -11,7 +11,6 @@
 #include "pins.h"
 #include "rc_input.h"
 #include "sense.h"
-#include "core/acc_scale.h"
 
 #include "hardware/gpio.h"
 #include "hardware/watchdog.h"
@@ -135,44 +134,42 @@ void mode_rc(void) {
 
 // --- imu ---------------------------------------------------------------------
 
-static void imu_sample(imu_raw_t *d, acc_scale_t *scale) {
-    float acc[3], gyro[3];
-    imu_read(d);
-    for (int i = 0; i < 3; i++) {
-        acc[i] = imu_accel_mg(d->accel[i]) * 0.001f;
-        gyro[i] = imu_gyro_dps(d->gyro[i]);
-    }
-    if (acc_scale_update(scale, acc, gyro)) {
-        printf("imu: %s from gravity at rest, acceleration x %.1f\n",
-               scale->scale < 1.0f ? "LSM6DSV16X (+-16 g)" : "LSM6DSV32X (+-32 g)",
-               (double)scale->scale);
-    }
+#define IMU_REST_TOL_MG 50.0f   // BRINGUP.md 10.3
+
+static float vec_len(float x, float y, float z) {
+    return sqrtf(x * x + y * y + z * z);
 }
 
 void mode_imu(void) {
     printf("imu: LSM6DSV32X on SPI0 at %d Hz\n", IMU_SPI_HZ);
     while (!imu_init()) {
-        printf("imu: init FAILED, WHO_AM_I = 0x%02X (expect 0x%02X). Retrying.\n",
-               imu_who_am_i(), LSM6DSV32X_WHO_AM_I_VALUE);
+        printf("imu: init FAILED, WHO_AM_I = 0x%02X (expect 0x%02X), CTRL8 after reset = 0x%02X "
+               "(expect 0x04 or 0x00). Retrying.\n",
+               imu_who_am_i(), LSM6DSV_WHO_AM_I_VALUE, imu_ctrl8_reset_value());
         for (int i = 0; i < 1000; i++) {
             watchdog_update();
             sleep_ms(1);
         }
     }
-    printf("imu: WHO_AM_I 0x%02X OK. Keep the board still for 1 s (gyro bias).\n", imu_who_am_i());
+    printf("imu: WHO_AM_I 0x%02X OK. CTRL8 after reset 0x%02X: %s\n", imu_who_am_i(),
+           imu_ctrl8_reset_value(), imu_part_name());
+    if (imu_part() != IMU_PART_LSM6DSV32X) {
+        printf("imu: WARNING, not the LSM6DSV32X from the BOM. Check the marking on U6.\n");
+    }
+    printf("imu: Keep the board still for 1 s (gyro bias, 1 g check).\n");
 
     imu_raw_t d = {0};
-    acc_scale_t scale;
-    acc_scale_init(&scale);
     int32_t bias_sum[3] = {0};
+    int32_t acc_sum[3] = {0};
     int n = 0;
     uint32_t t0 = now_ms();
     while (now_ms() - t0 < 1000) {
         watchdog_update();
         if (imu_data_ready()) {
-            imu_sample(&d, &scale);
+            imu_read(&d);
             for (int i = 0; i < 3; i++) {
                 bias_sum[i] += d.gyro[i];
+                acc_sum[i] += d.accel[i];
             }
             n++;
         }
@@ -188,20 +185,27 @@ void mode_imu(void) {
     printf("imu: %d samples in 1 s (expect ~960). Gyro bias %.2f %.2f %.2f dps\n",
            n, (double)bias[0], (double)bias[1], (double)bias[2]);
 
+    // Independent check of the detected part: a wrong scale reads 500 or 2000 mg.
+    float rest = vec_len(imu_accel_mg((int16_t)(acc_sum[0] / n)),
+                         imu_accel_mg((int16_t)(acc_sum[1] / n)),
+                         imu_accel_mg((int16_t)(acc_sum[2] / n)));
+    printf("imu: 1 g check %s, |a| = %.0f mg at rest (expect 1000 +-%.0f)\n",
+           fabsf(rest - 1000.0f) <= IMU_REST_TOL_MG ? "PASS" : "FAIL", (double)rest,
+           (double)IMU_REST_TOL_MG);
+
     uint32_t last = now_ms();
     uint32_t samples = 0;
     while (true) {
         watchdog_update();
         if (imu_data_ready()) {
-            imu_sample(&d, &scale);
+            imu_read(&d);
             samples++;
         }
         uint32_t t = now_ms();
         if (t - last >= 100) {
-            float ax = imu_accel_mg(d.accel[0]) * scale.scale,
-                  ay = imu_accel_mg(d.accel[1]) * scale.scale,
-                  az = imu_accel_mg(d.accel[2]) * scale.scale;
-            float mag = sqrtf(ax * ax + ay * ay + az * az);
+            float ax = imu_accel_mg(d.accel[0]), ay = imu_accel_mg(d.accel[1]),
+                  az = imu_accel_mg(d.accel[2]);
+            float mag = vec_len(ax, ay, az);
             printf("acc %7.0f %7.0f %7.0f mg |a| %5.0f mg  gyro %7.2f %7.2f %7.2f dps  "
                    "T %.1f C  %lu Hz\n",
                    (double)ax, (double)ay, (double)az, (double)mag,

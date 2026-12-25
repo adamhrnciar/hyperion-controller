@@ -51,7 +51,7 @@ enum {
     FLAG_NOTE       = 1 << 4,
     FLAG_HOST       = 1 << 5,   // fresh motor commands from the host
     FLAG_LED        = 1 << 6,
-    FLAG_IMU_16G    = 1 << 7,   // the fitted IMU has the +-16 g scale (LSM6DSV16X)
+    FLAG_IMU_16G    = 1 << 7,   // the fitted IMU has the +-16 g range (LSM6DSV16X or LSM6DSV)
 };
 
 typedef struct {
@@ -313,7 +313,7 @@ void mode_demo(void) {
             samples = 0;
             last_hello = t;
             snprintf(b, sizeof(b), "H,hyperion-demo,%d,%02X,%lu", DEMO_VERSION,
-                     imu_ok ? LSM6DSV32X_WHO_AM_I_VALUE : imu_who_am_i(), (unsigned long)rate);
+                     imu_ok ? LSM6DSV_WHO_AM_I_VALUE : imu_who_am_i(), (unsigned long)rate);
             send_line(b);
         }
         if (t - last_tx >= TELEMETRY_MS) {
@@ -324,7 +324,7 @@ void mode_demo(void) {
                              (mot[0].note || mot[1].note ? FLAG_NOTE : 0u) |
                              (host_ok ? FLAG_HOST : 0u) |
                              (gpio_get(PIN_LED_STATUS) ? FLAG_LED : 0u) |
-                             (scale.scale < 1.0f ? FLAG_IMU_16G : 0u);
+                             (imu_part() == IMU_PART_LSM6DSV_16G || scale.scale < 1.0f ? FLAG_IMU_16G : 0u);
             snprintf(b, sizeof(b),
                      "T,%lu,%.4f,%.4f,%.4f,%.4f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%.0f,%.0f,%.0f,%.0f,"
                      "%d,%d,%.1f,%.1f,%u",

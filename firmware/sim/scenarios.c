@@ -108,7 +108,8 @@ static bool armed_now(void) {
 // --- receiver model -------------------------------------------------------------------
 typedef enum {
     FS_NO_PULSES,   // output stops when the radio link is lost
-    FS_FLAG,        // output continues: SBUS failsafe flag / CRSF link quality 0
+    FS_FLAG,        // output continues: SBUS failsafe flag / CRSF link quality 0 /
+                    // iBUS (no flag) arm channel at its failsafe value, the rest held
     FS_LOST,        // output continues with the last values and the SBUS frame-lost flag only
     FS_HOLD,        // output continues with the last values and no flag (worst case)
 } rx_fs_t;
@@ -156,6 +157,21 @@ __attribute__((unused)) static uint8_t crc8_dvb_s2(const uint8_t *d, size_t n) {
     return crc;
 }
 
+__attribute__((unused)) static void make_ibus(uint8_t *f, const uint16_t *us) {
+    uint16_t sum = 0xFFFF;
+    f[0] = 0x20;
+    f[1] = 0x40;
+    for (int i = 0; i < 14; i++) {
+        f[2 + 2 * i] = (uint8_t)us[i];
+        f[3 + 2 * i] = (uint8_t)(us[i] >> 8);
+    }
+    for (int i = 0; i < 30; i++) {
+        sum = (uint16_t)(sum - f[i]);
+    }
+    f[30] = (uint8_t)sum;
+    f[31] = (uint8_t)(sum >> 8);
+}
+
 static uint64_t rx_send(uint64_t t, bool link) {
 #if RC_PROTOCOL == RC_PROTOCOL_SBUS
     uint8_t f[25] = {0x0F};
@@ -179,6 +195,17 @@ static uint64_t rx_send(uint64_t t, bool link) {
         }
     }
     return sim_uart_rx(t, f, sizeof(f), baud);
+#elif RC_PROTOCOL == RC_PROTOCOL_IBUS
+    uint16_t us[16];
+    memcpy(us, rx.ch, sizeof(us));
+#if RC_CH_ARM >= 0
+    if (!link && rx.fs == FS_FLAG) {
+        us[RC_CH_ARM] = 1000;
+    }
+#endif
+    uint8_t f[32];
+    make_ibus(f, us);
+    return sim_uart_rx(t, f, sizeof(f), 115200.0 * rx.baud_scale);
 #else
     // Two servo outputs, one pulse after the other, like most PWM receivers.
     (void)link;
@@ -221,8 +248,8 @@ static void rx_tick(void *arg) {
 }
 
 static void rx_lines(int level) {
-    if (RC_PROTOCOL == RC_PROTOCOL_CRSF) {
-        return;     // CRSF bytes go straight to the UART model
+    if (RC_PROTOCOL == RC_PROTOCOL_CRSF || RC_PROTOCOL == RC_PROTOCOL_IBUS) {
+        return;     // CRSF and iBUS bytes go straight to the UART model
     }
     sim_line(PIN_RC_RX, sim_now(), level);
     if (RC_PROTOCOL == RC_PROTOCOL_PWM) {
@@ -257,7 +284,8 @@ static void sticks(uint16_t steer, uint16_t throttle, uint16_t weapon) {
 }
 
 static void start(bool tx_on) {
-    rx.period_us = RC_PROTOCOL == RC_PROTOCOL_SBUS ? 9000 : RC_PROTOCOL == RC_PROTOCOL_CRSF ? 4000 : 20000;
+    rx.period_us = RC_PROTOCOL == RC_PROTOCOL_SBUS ? 9000 : RC_PROTOCOL == RC_PROTOCOL_CRSF ? 4000
+                 : RC_PROTOCOL == RC_PROTOCOL_IBUS ? 7000 : 20000;
     sticks(1500, 1500, 1000);
     rx.tx_on = tx_on;
     sim_boot(fw);
@@ -840,6 +868,92 @@ static void s_sbus_corrupt_frames(void) {
 }
 #endif
 
+// --- iBUS ------------------------------------------------------------------------------------------
+#if RC_PROTOCOL == RC_PROTOCOL_IBUS
+// BRINGUP 9.4.4 and 11.4: transmitter off while driving with the weapon running. The receiver
+// keeps sending the held sticks and only the arm channel goes to its failsafe value.
+static void s_ibus_tx_off_stops_drive_and_weapon(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    BRIDGE(0, 263, 0, 737, 0, "driving 26 %");
+    EXPECT(sim_servo(0).pulse_us == 1800, "weapon not running before the test");
+    rx.fs = FS_FLAG;
+    rx.tx_on = false;
+    uint64_t t_off = sim_now();
+    sim_run_ms(2 * (uint32_t)FRAME_MS + 3);
+    EXPECT(both_bridges(t_off, true), "motors did not brake within two frames");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses", sim_servo(0).pulse_us);
+    // Transmitter back at once with the sticks still up: the switch went off, so no resume.
+    rx.tx_on = true;
+    uint64_t t_on = sim_now();
+    sim_run_ms(2000);
+    EXPECT(!driven_between(t_on, sim_now()), "robot drove on reconnect with the stick held");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon restarted on reconnect with the stick up");
+}
+
+// Signal lost with the weapon running and the drive stick held, wire pulled.
+static void s_ibus_wire_pulled_stops_weapon(void) {
+    boot_armed();
+    sticks(1500, 1650, 1800);
+    sim_run_ms(200);
+    rx_power(false);
+    uint64_t t_cut = sim_now();
+    sim_run_ms(RC_TIMEOUT_MS + (uint32_t)FRAME_MS + 5);
+    EXPECT(both_bridges(t_cut, true), "motors did not brake");
+    EXPECT(sim_servo(0).pulse_us == 0, "weapon still gets %u us pulses", sim_servo(0).pulse_us);
+}
+
+// Bad frames only: wrong checksum, truncated, wrong header. None may be accepted, and the
+// timeout must stop the robot. A valid frame with a zero channel is failsafe at once.
+static void s_ibus_corrupt_frames(void) {
+    boot_armed();
+    sticks(1500, 1650, 1000);
+    sim_run_ms(100);
+    rx_power(false);
+    sim_run_ms(10);
+    uint16_t full[16];
+    for (int i = 0; i < 16; i++) {
+        full[i] = 2000;                 // would be full throttle if it were accepted
+    }
+    uint8_t f[32];
+    make_ibus(f, full);
+    uint64_t t = sim_now();
+    for (int i = 0; i < 12; i++) {
+        uint8_t bad[32];
+        memcpy(bad, f, sizeof(bad));
+        size_t len = sizeof(bad);
+        switch (i % 3) {
+        case 0: bad[30] ^= 0x01; break;
+        case 1: len = 20; break;
+        case 2: bad[1] = 0x41; break;
+        }
+        sim_uart_rx(t + MS(7) * (uint64_t)i, bad, len, 115200);
+    }
+    sim_run_ms(40);
+    EXPECT(sim_bridge(0).fwd < 300, "a corrupt frame was accepted: duty %u", sim_bridge(0).fwd);
+    sim_run_ms(40);
+    EXPECT(!armed_now(), "no failsafe with corrupt frames only");
+}
+
+static void s_ibus_zero_channel(void) {
+    boot_armed();
+    sticks(1500, 0, 1000);              // 0 us would clamp to full reverse
+    uint64_t t = sim_now();
+    sim_run_ms(500);
+    EXPECT(!driven_between(t, sim_now()), "a throttle channel of 0 us drove the motors");
+    EXPECT(!armed_now(), "armed with a throttle channel of 0 us");
+}
+
+// CH5 is the arm switch by default, so a robot without that setup does not arm.
+static void s_ibus_needs_arm_switch(void) {
+    start(true);
+    rx.ch[4] = 1500;
+    sim_run_ms(2000);
+    EXPECT(!armed_now(), "armed without the arm switch on CH5");
+}
+#endif
+
 // --- PWM input: one channel wire breaks ------------------------------------------------------------
 #if RC_PROTOCOL == RC_PROTOCOL_PWM
 static void pwm_wire_break(int ch) {
@@ -1021,7 +1135,7 @@ static void s_rc_mode(void) {
 #endif
 
 #if HYPERION_MODE == HYPERION_MODE_IMU
-static void s_imu_mode(void) {
+static void imu_mode_reads_true_values(void) {
     sim_imu.acc_mg[0] = 30;
     sim_imu.acc_mg[1] = -20;
     sim_imu.acc_mg[2] = 1000;
@@ -1033,6 +1147,7 @@ static void s_imu_mode(void) {
     sim_run_ms(1500);
     const char *line = NULL;
     EXPECT(sim_log_find("WHO_AM_I 0x70 OK", 0, NULL), "WHO_AM_I check failed");
+    EXPECT(sim_log_find("1 g check PASS", 0, NULL), "1 g check did not pass");
     EXPECT(sim_log_find("samples in 1 s", 0, &line), "no bias line");
     int n = 0;
     float bx = 0, by = 0, bz = 0;
@@ -1061,20 +1176,57 @@ static void s_imu_mode(void) {
     }
 }
 
-// LSM6DSV16X fitted instead of the 32X: same ID, readings doubled.
-static void s_imu_mode_16g(void) {
-    sim_imu.acc_mg[0] = sim_imu.acc_mg[1] = 0;
-    sim_imu.acc_mg[2] = -2000;
+static void s_imu_mode(void) {
+    imu_mode_reads_true_values();
+    EXPECT(sim_log_find("0x04: LSM6DSV32X (+-32 g)", 0, NULL), "LSM6DSV32X not identified");
+    EXPECT(!sim_log_find("WARNING", 0, NULL), "warning with the ordered part fitted");
+}
+
+// BRINGUP 10.3: a +-16 g part must read 1000 mg as well, and be reported.
+static void s_imu_16g_part(void) {
+    sim_imu.ctrl8_reset = 0x00;
+    imu_mode_reads_true_values();
+    EXPECT(sim_log_find("0x00: LSM6DSV16X or LSM6DSV (+-16 g)", 0, NULL), "16 g part not identified");
+    EXPECT(sim_log_find("WARNING", 0, NULL), "no warning about the wrong part");
+}
+
+// Full scale: 20 g is inside the range of the LSM6DSV32X only.
+static void s_imu_32g_range(void) {
     sim_boot(fw);
     sim_run_ms(1500);
+    sim_imu.acc_mg[2] = 20000;
+    sim_run_ms(300);
     const char *line = NULL;
-    EXPECT(sim_log_find("LSM6DSV16X", 0, NULL), "16 g part not reported");
+    float ax = 0, ay = 0, az = 0;
     EXPECT(sim_log_find("acc ", sim_now() - MS(150), &line), "no data line");
-    float ax = 0, ay = 0, az = 0, mag = 0;
     if (line) {
-        sscanf(line, "acc %f %f %f mg |a| %f mg", &ax, &ay, &az, &mag);
+        sscanf(line, "acc %f %f %f", &ax, &ay, &az);
     }
-    EXPECT(fabsf(az + 1000) < 3 && fabsf(mag - 1000) < 3, "az %.0f |a| %.0f, expected -1000 1000", az, mag);
+    EXPECT(fabsf(az - 20000) < 5, "20 g reads %.0f mg", az);
+}
+
+// Flashing or a watchdog reset does not power-cycle the IMU: CTRL8 still holds what the
+// earlier firmware wrote (4fa5f62 wrote 0x03). Only the value after a software reset counts.
+static void s_imu_warm_restart(void) {
+    sim_imu.ctrl8_left = 0x03;
+    imu_mode_reads_true_values();
+    EXPECT(sim_log_find("0x04: LSM6DSV32X (+-32 g)", 0, NULL), "misidentified after a warm restart");
+}
+
+static void s_imu_unknown_part(void) {
+    sim_imu.ctrl8_reset = 0x10;
+    sim_boot(fw);
+    sim_run_ms(1500);
+    EXPECT(sim_log_find("init FAILED, WHO_AM_I = 0x70 (expect 0x70), CTRL8 after reset = 0x10", 0, NULL),
+           "unknown CTRL8 reset value not reported");
+    EXPECT(!sim_log_find("acc ", 0, NULL), "data shown for an unknown part");
+}
+
+static void s_imu_wrong_1g(void) {
+    sim_imu.acc_mg[2] = 1986;       // what board 1 showed with the wrong scale
+    sim_boot(fw);
+    sim_run_ms(1500);
+    EXPECT(sim_log_find("1 g check FAIL", 0, NULL), "2 g at rest passed the 1 g check");
 }
 
 static void s_imu_missing(void) {
@@ -1428,7 +1580,20 @@ static void s_demo_telemetry(void) {
     BRIDGE(1, 0, 0, 0, 1000, "no command yet");
 }
 
-// LSM6DSV16X fitted instead of the 32X: same ID, readings doubled.
+// LSM6DSV16X fitted instead of the 32X, identified by its CTRL8 reset value.
+static void s_demo_imu_16g_part(void) {
+    sim_vbat_mv = 6000;
+    sim_imu.ctrl8_reset = 0x00;
+    sim_imu.acc_mg[0] = sim_imu.acc_mg[1] = 0;
+    sim_imu.acc_mg[2] = 1000;
+    sim_boot(fw);
+    sim_run_ms(4000);
+    demo_t d = demo_last();
+    EXPECT((d.flags & 0x83) == 0x83, "flags 0x%02X, expected 16 g part + calibrated", d.flags);
+    EXPECT(fabsf(d.a[2] - 1000) < 5, "acc %.0f, expected 1000", d.a[2]);
+}
+
+// Readings doubled although the part looks like a 32X: gravity at rest corrects them.
 static void s_demo_imu_16g(void) {
     sim_vbat_mv = 6000;
     sim_imu.acc_mg[0] = 0;
@@ -1661,6 +1826,13 @@ static const scenario_t scenarios[] = {
     S(s_sbus_frame_lost),
 #endif
 #endif
+#if RC_PROTOCOL == RC_PROTOCOL_IBUS
+    S(s_ibus_tx_off_stops_drive_and_weapon),
+    S(s_ibus_wire_pulled_stops_weapon),
+    S(s_ibus_corrupt_frames),
+    S(s_ibus_zero_channel),
+    S(s_ibus_needs_arm_switch),
+#endif
 #if RC_PROTOCOL == RC_PROTOCOL_PWM
     S(s_pwm_ch1_wire_break),
     S(s_pwm_ch2_wire_break),
@@ -1684,7 +1856,11 @@ static const scenario_t scenarios[] = {
 #endif
 #if HYPERION_MODE == HYPERION_MODE_IMU
     S(s_imu_mode),
-    S(s_imu_mode_16g),
+    S(s_imu_16g_part),
+    S(s_imu_32g_range),
+    S(s_imu_warm_restart),
+    S(s_imu_unknown_part),
+    S(s_imu_wrong_1g),
     S(s_imu_missing),
     S(s_imu_slow_reset),
 #endif
@@ -1709,6 +1885,7 @@ static const scenario_t scenarios[] = {
 #if HYPERION_MODE == HYPERION_MODE_DEMO
     S(s_demo_telemetry),
     S(s_demo_imu_16g),
+    S(s_demo_imu_16g_part),
     S(s_demo_rotation),
     S(s_demo_motor),
     S(s_demo_note),

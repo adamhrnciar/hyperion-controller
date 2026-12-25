@@ -24,6 +24,7 @@
 #define RC_PROTOCOL_SBUS        0   // PIO, 100000 baud 8E2, pad input inverted
 #define RC_PROTOCOL_CRSF        1   // UART0, 420000 baud 8N1
 #define RC_PROTOCOL_PWM         2   // servo pulses: CH1 on RC_RX pad, CH2 on RC_TX pad
+#define RC_PROTOCOL_IBUS        3   // UART0, 115200 baud 8N1 (FlySky servo output)
 
 #ifndef RC_PROTOCOL
 #define RC_PROTOCOL RC_PROTOCOL_SBUS
@@ -69,8 +70,15 @@
 #define RC_WEAPON_ARM_MAX_US    1100
 #endif
 // Arm switch channel, -1 = no switch (arm on link + neutral sticks only).
+// iBUS defaults to a switch on CH5. The protocol has no failsafe flag and the receiver keeps
+// sending after it loses the transmitter, so the failsafe value of this channel (switch off)
+// is what stops the robot.
 #ifndef RC_CH_ARM
+#if RC_PROTOCOL == RC_PROTOCOL_IBUS
+#define RC_CH_ARM               4
+#else
 #define RC_CH_ARM               (-1)
+#endif
 #endif
 #ifndef RC_ARM_THRESHOLD_US
 #define RC_ARM_THRESHOLD_US     1700

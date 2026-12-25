@@ -42,8 +42,9 @@ Taken from the v1.2 schematic, the BOM and the datasheets. The pin map is in
 - A USB isolator for the motor and thermal tests, or a laptop running on battery. Stalled motors
   share ground with the PC through the USB cable.
 - Motors: N20 and N10 gearmotors of the types the robots use, and a clamp to lock the output shaft.
-- Receivers: one SBUS receiver (FrSky, RadioMaster, ...), one ELRS receiver (CRSF output), and
-  one PWM receiver, plus a matching transmitter.
+- Receivers: one SBUS receiver (FrSky, RadioMaster, ...), one ELRS receiver (CRSF output), one
+  FlySky receiver with iBUS (FS-iA6B, FS-X6B, ...) and one PWM receiver, plus a matching
+  transmitter. One of them is enough to start with.
 - Microscope or loupe, 100 µF 35 V electrolytic for C3.
 
 ## 1. Visual inspection
@@ -234,13 +235,36 @@ Rebuild with `-DHYPERION_RC_PROTOCOL=PWM`. Receiver CH1 to TP20 RC_RX, CH2 to TP
 
 The frame rate shows twice the receiver's pulse rate, because CH1 and CH2 each count.
 
+### 9.4 iBUS
+
+Rebuild with `-DHYPERION_RC_PROTOCOL=IBUS`. The receiver's iBUS "servo" output (not "sensor") to
+TP20 RC_RX. UART0 at 115200 baud 8N1, not inverted.
+
+**Set the failsafe on the transmitter first.** iBUS has no failsafe flag, and a FlySky receiver
+keeps sending frames after it loses the transmitter: the failsafe values, or the last stick
+positions for every channel without one. The firmware cannot tell held positions from a pilot who
+holds the stick. On the transmitter:
+
+- Assign a two-position switch to CH5. This is the arm switch (`RC_CH_ARM`, on = above 1700 µs).
+- Set the failsafe of CH5 to the "off" end (-100 %), CH1 and CH2 to centre, CH3 to -100 %.
+- If the receiver offers "No output" for the whole iBUS signal, use that instead: the frame timeout
+  then stops the robot.
+
+| # | Check | Pass |
+|---|---|---|
+| 9.4.1 | Frame rate | About 130-145 frames/s (7 ms). |
+| 9.4.2 | Errors over 60 s | 0 |
+| 9.4.3 | Channels | Follow the sticks; centre 1500 ±10 µs; ends about 1000 / 2000 µs. CH5 follows the arm switch. |
+| 9.4.4 | Transmitter off, with CH5 on and the CH2 and CH3 sticks held up | CH5 falls to about 1000 µs, or the line shows LOST. **If CH5 stays on, the failsafe is not set. Do not go on to step 11 and do not connect a weapon.** Note the delay. |
+
 ## 10. IMU (`hyperion_imu`)
 
 | # | Check | Pass |
 |---|---|---|
-| 10.1 | WHO_AM_I and part | 0x70. The LSM6DSV16X has the same value: if it is fitted, an `LSM6DSV16X` line appears within a second of lying still and the readings are corrected. No such line means LSM6DSV32X. Record the part. If WHO_AM_I reads 0x00 or 0xFF: check U6 soldering, IMU_CS (GPIO17) and SPI pins. |
+| 10.1 | WHO_AM_I | 0x70. If it reads 0x00 or 0xFF: check U6 soldering, IMU_CS (GPIO17) and SPI pins. |
+| 10.1a | Fitted part | `CTRL8 after reset 0x04: LSM6DSV32X`. With 0x00 the part is an LSM6DSV16X or LSM6DSV: the scale is still right, but it is not the ordered part. Compare the marking on U6 (`T5` = LSM6DSV32X, `S6` = LSM6DSV16X, `V3` = LSM6DSV). |
 | 10.2 | Data rate | About 960 samples/s (gyro data-ready on INT1, GPIO20). 0 means INT1 is not reaching the MCU. |
-| 10.3 | Board flat, top up, still | \|a\| = 1000 ±50 mg, one axis about ±1000 mg, the other two within ±50 mg. Record which axis and sign points up. |
+| 10.3 | Board flat, top up, still | `1 g check PASS`: \|a\| = 1000 ±50 mg, one axis about ±1000 mg, the other two within ±50 mg. Record which axis and sign points up. |
 | 10.4 | Gyro bias, still | Each axis within ±3 dps. |
 | 10.5 | Rotate the board 90° by hand about each edge | The matching gyro axis responds; record the axis and sign for each board edge (needed for auto-invert and heading hold). |
 | 10.6 | Turn the board upside down | The vertical axis reverses sign. |
@@ -258,14 +282,14 @@ limit 1 A, receiver bound and set to "No pulses" failsafe if it supports it.
 | 11.1 | Power the board with the transmitter off | Motors never move; the wheels are hard to turn by hand (braked). Green LED blinks fast (NO_LINK). |
 | 11.2 | Transmitter on, sticks centred | WAIT_NEUTRAL, then ARMED after 0.5 s; green LED solid. |
 | 11.3 | Power-cycle the board with throttle held forward; repeat with the weapon stick (CH3) up | Stays WAIT_NEUTRAL while either stick is held; arms 0.5 s after it is released. |
-| 11.4 | Drive at about 30 %, switch the transmitter off | Motors brake to a stop. Log: ARMED → NO_LINK at most RC_TIMEOUT_MS + 2 ms (62 ms) after the last good frame when frames stop, or at the next frame when the receiver raises its failsafe flag. Measure the total time from transmitter off to motors stopped (scope on a motor output, or a 240 fps video) and record it; it includes the receiver's own failsafe delay. |
+| 11.4 | Drive at about 30 %, switch the transmitter off | Motors brake to a stop. Log: ARMED → NO_LINK at most RC_TIMEOUT_MS + 2 ms (62 ms) after the last good frame when frames stop, or at the next frame when the receiver raises its failsafe flag. With iBUS and failsafe values the log shows ARMED → SWITCH_OFF. Measure the total time from transmitter off to motors stopped (scope on a motor output, or a 240 fps video) and record it; it includes the receiver's own failsafe delay. |
 | 11.5 | Transmitter off for more than 2 s, then back on with the stick held forward | Stays WAIT_NEUTRAL until the stick returns to centre. |
 | 11.6 | Pull the receiver signal wire while driving | Motors stop within 62 ms. |
 | 11.7 | Pull the receiver 5 V while driving | Motors stop within 62 ms. |
 | 11.8 | Press `w` in the console while driving | MCU resets within 250 ms (watchdog). Motors coast during the reset, then brake. Banner shows `reset by WATCHDOG`; the robot needs neutral sticks again before it moves. |
 | 11.9 | Scope on TP21 PWM1 (weapon) | Pulses only while ARMED; no pulses in every non-armed state. |
 | 11.10 | Remove and re-apply power while the transmitter is on and the stick is held | No twitch on the motor outputs during the power ramp (scope). |
-| 11.11 | Only if an arm switch is configured (`RC_CH_ARM`): switch it off while driving | Motors stop at once; re-arming needs neutral sticks. |
+| 11.11 | Only if an arm switch is configured (`RC_CH_ARM`; iBUS builds use CH5 by default): switch it off while driving | Motors stop at once; re-arming needs neutral sticks. |
 | 11.12 | Direction (see "Driving conventions" in README.md) | Right stick up: both sides drive the robot forward. Right stick right: left side forward, right side backward. Left stick (CH3) up: PWM1 pulse width rises from about 1000 to 2000 µs. Fix a wrong side by swapping its motor wires or with `MOTOR_x_REVERSED`. |
 | 11.13 | Driving at about 30 %, pull the receiver signal wire and plug it back in within about 0.5 s, stick held | Motors brake during the dropout, then drive again at once without centring the stick; log shows NO_LINK → ARMED. With the weapon stick up during the dropout, PWM1 (scope) stays without pulses until that stick has been low once. Repeat with the wire out for 2 s: needs neutral sticks before it drives again. |
 | 11.14 | Battery and USB connected, driving at about 30 %: disconnect the battery, wait 2 s, reconnect with the stick held | Motors stop when the battery goes. They stay off after it is back until the sticks are centred. |
@@ -368,6 +392,100 @@ On one board that has passed everything else: bench supply at 7.4 V, limit 100 m
 reversed (+ to BAT−). Pass: current below 1 mA, no LED, board passes step 6 afterwards. Q1 blocks
 both through its body diode and its gate (V_GS positive when reversed).
 
+## Results: board 1, 2026-12-21
+
+Board ID: `0xc4a23f9e68df0c03`. Tester: Adam Hrnčiar. Firmware commit: `4fa5f62`.
+Supply: USB, then a 4x AA pack (6.38 V open circuit). No bench supply, oscilloscope, SWD probe or
+receiver was used, and C3 is not fitted. The motor was a small brushed toy motor, not an N20.
+Boards 2 to 4 have not been tested.
+
+"Partial" means that something was seen working, but not at the conditions or with the measurement
+the step asks for. The step still has to be done.
+
+| Step | Result | Measured |
+|---|---|---|
+| 1 Visual inspection | Not recorded | |
+| 2.1-2.9 Unpowered checks | Pass | Reported as in range, values not written down. 2.2 first read open circuit and was in range when repeated. |
+| 2.10 Neighbouring pads | Not recorded | |
+| 3.1-3.6 Bench supply, 2S to 4S, brown-out | Not done | On 4x AA without USB the red LED stays on, so Q1, U4 and U5 work at 6.4 V. Supply current not measured. |
+| 3.7 USB only | Partial | Red LED on, enumerates as RP2350. Rails not measured. |
+| 3.8 Battery and USB together | Partial | Ran on 4x AA and USB without a reset or USB dropout. +5V not measured. |
+| 4 Rails and ripple | Not done | |
+| 5.1 picotool | Pass | RP2350 rev A4, QFN-60, 2 MB flash |
+| 5.2 SWD | Not done | |
+| 5.3 Flashing | Partial | UF2 over USB loads and verifies. SWD not tried. |
+| 5.4 BOOT pad | Not done | |
+| 6.1 Green LED | Pass | Blinks |
+| 6.2 Console | Pass | One line per second, MCU 24.8-25.3 °C, VBAT 4.95 V on USB only (see below) |
+| 6.3 PWM pads | Not done | |
+| 6.4 Crystal | Partial | Heartbeat lines 1000 ms apart over 5 s. Not timed over 60 s. |
+| 7.1 VBAT accuracy | Partial | 6345 mV against 6.38 V on the DMM (-0.55 %). 7.4, 12.6 and 16.8 V not done. |
+| 7.2 IPROPI idle | Pass | A 3 mA, B 3 mA |
+| 7.3 MCU temperature | Pass | 29.9-30.4 °C |
+| 8.1-8.4 Outputs on the scope | Not done | |
+| 8.5 Motor on channel A | Partial | Runs in both directions. 25 % forward 35-60 mA (130 mA at start), 50 % forward 40-72 mA, 50 % reverse 45-91 mA, 100 % forward 50-80 mA. VBAT 6.33 to 6.24 V. B stayed at 3 mA. Direction of "forward" not recorded. |
+| 8.6 IPROPI accuracy | Not done | |
+| 8.7 Motor on channel B | Partial | Runs in both directions, brake and coast work. Forward 30, 60, 100 % up to 108 mA; reverse 50, 100 % up to 127 mA. A stayed at 3 mA. |
+| 8.8-8.9 Current limit, both stalled | Not done | |
+| 9 Receiver | Not done | No receiver at hand |
+| 10.1 WHO_AM_I | Pass | 0x70 |
+| 10.2 Data rate | Pass | 945-950 samples/s |
+| 10.3 1 g at rest | **Fail** | \|a\| = 1986 mg, twice the expected value (-24, +162, +1981 mg). +Z points up. Cause below. |
+| 10.4 Gyro bias | Pass | -0.63, +0.42, -0.56 dps; second run 0.00, +0.28, -0.35 dps |
+| 10.5-10.6 Axis map, upside down | Not done | |
+| 10.7 Temperature | Pass | 26.0-27.6 °C |
+| 11 Failsafe | Not done | |
+| 12 Thermal | Not done | |
+| 13 Reverse polarity | Not done | |
+
+Notes:
+
+- **VBAT on USB power.** With no battery the VBAT reading was 4.95-5.00 V, so +5V feeds back to VBAT,
+  probably through the high-side switch of U4. That is above the 4.3 V UVLO of the DRV8231A: treat
+  a connected motor as live even when only USB is plugged in.
+- **Low duty.** The toy motor did not start below about 20 % duty at 6.3 V. Repeat with an N20
+  before changing anything in the firmware.
+- **C3.** The capacitor at hand is 1000 µF 16 V. It must not be used on 4S (16.8 V). Fit 100 µF 35 V
+  before a LiPo is connected.
+
+### The accelerometer reading of 2 g
+
+The cause is not settled yet. It was first put down to PCBWay fitting an LSM6DSV16X or LSM6DSV (both
+±16 g) instead of the ordered LSM6DSV32X. The measurement does not prove that:
+
+| CTRL8 written | \|raw\| at 1 g | Scale this implies |
+|---|---|---|
+| 0x00 | 16218 | ±2 g |
+| 0x01 | 8108 | ±4 g |
+| 0x02 | 4037 | ±8 g |
+| 0x03 | 2032 | ±16 g |
+
+- All four values have bit 2 of CTRL8 cleared. On the LSM6DSV32X that bit must be 1 (DS13511 Rev 2,
+  table 67; reset value 0x04). On the LSM6DSV16X and LSM6DSV it must be 0 (reset value 0x00).
+  Firmware `4fa5f62` wrote 0x03, which is wrong for the ordered part.
+- According to the ArduPilot developers an LSM6DSV32X with bit 2 cleared uses the ±16 g encoding
+  ([PR 34483](https://github.com/ArduPilot/ardupilot/pull/34483)). It would then give exactly this
+  table. ST does not document that case.
+- So the board has either the right part with a wrong register setting, or a different part. The
+  reset value of CTRL8, which tells them apart, was not read.
+- The firmware now reads that value after a software reset, sets the range and scale of the part it
+  finds and checks the result against 1 g. **Repeat step 10 with the new `hyperion_imu.uf2`**; the
+  line `CTRL8 after reset` settles the question. PX4, ArduPilot and Betaflight use the same method.
+  ST itself says only that hidden registers tell the parts apart
+  ([forum](https://community.st.com/mems-sensors-48/who-am-i-values-for-lsm6dsv-et-lsm6dsv32x-167432)),
+  so confirm it once with the marking.
+
+Do not open a claim with PCBWay on the old reading. Read the marking on U6 first. The first line is
+a two-character part code, the last line the date code (year digit and week):
+
+| First line | Part | Source of the code |
+|---|---|---|
+| `T5` | LSM6DSV32X (ordered) | [LCSC product photo](https://www.lcsc.com/product-detail/C22461202.html) |
+| `S6` | LSM6DSV16X | [LCSC product photo](https://www.lcsc.com/product-detail/C5267406.html) |
+| `V3` | LSM6DSV | [ST moderator](https://community.st.com/mems-sensors-48/need-top-marking-for-lsm6dsvtr-153078) |
+
+ST does not publish these codes in the datasheets.
+
 ## Results table template
 
 Copy once per board. Board ID: `picotool info -a` serial number.
@@ -398,7 +516,8 @@ Board ID: __________ Date: __________ Tester: __________ Firmware commit: ______
 | 9.1 | SBUS | rate, 0 errors, failsafe | | | |
 | 9.2 | CRSF | rate, 0 errors, failsafe | | | |
 | 9.3 | PWM | ±5 µs, failsafe | | | |
-| 10.1–10.2 | IMU ID, rate | 0x70, ~960 Hz | | | |
+| 9.4 | iBUS | rate, 0 errors, CH5 off with TX off | | | |
+| 10.1–10.2 | IMU ID, part, rate | 0x70, CTRL8 0x04, ~960 Hz | | | |
 | 10.3–10.4 | IMU still | 1 g ±50 mg, bias ±3 dps | | | |
 | 10.5 | Axis map | record | | | |
 | 11.1–11.3 | Arming interlocks | no motion | | | |

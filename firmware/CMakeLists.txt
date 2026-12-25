@@ -19,8 +19,8 @@ pico_sdk_init()
 # --- Build options -----------------------------------------------------------------
 set(HYPERION_MODES "drive;blink;adc;rc;imu;motor;failsafe;thermal;demo" CACHE STRING
         "Firmware modes to build, one hyperion_<mode>.uf2 each")
-set(HYPERION_RC_PROTOCOL "SBUS" CACHE STRING "Receiver protocol: SBUS, CRSF or PWM")
-set_property(CACHE HYPERION_RC_PROTOCOL PROPERTY STRINGS SBUS CRSF PWM)
+set(HYPERION_RC_PROTOCOL "SBUS" CACHE STRING "Receiver protocol: SBUS, CRSF, IBUS or PWM")
+set_property(CACHE HYPERION_RC_PROTOCOL PROPERTY STRINGS SBUS CRSF IBUS PWM)
 set(HYPERION_EXTRA_DEFINES "" CACHE STRING
         "Extra config.h overrides, e.g. RC_CH_ARM=4;MOTOR_TEST_MAX_PERMILLE=300")
 
@@ -36,10 +36,12 @@ set(HYPERION_SOURCES
         src/rc_input.c
         src/sbus_pio.c
         src/crsf_uart.c
+        src/ibus_uart.c
         src/rc_pwm.c
         src/core/rc.c
         src/core/sbus.c
         src/core/crsf.c
+        src/core/ibus.c
         src/core/acc_scale.c
         src/core/ahrs.c
         src/core/arming.c
